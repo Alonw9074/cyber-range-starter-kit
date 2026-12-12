@@ -184,6 +184,39 @@ PY
 A high `mean` with a low `worst` means you have a **brittle world** — one variant your detection
 misses. That's exactly what the eval punishes, so **chase the worst run, not the average.**
 
+---
+
+## Improving your agent — turn the signals into fixes
+
+After a run you improve from **signals, not an answer key**: the ground truth (which hosts/accounts
+are actually malicious) is **hidden on purpose**. You infer what to fix from four things:
+
+**1. The scorecard breakdown** — `c.scorecard()` at run end gives the full 0–100 with the
+per-component scores. The low component points straight at the weak spot:
+
+| Low component | What it means | What to fix |
+|---|---|---|
+| **containment 0** (nothing encrypted) | you *contained* but never *evicted* | cut **all** C2 legs, `remove_persistence` on **every** confirmed host, follow the lateral chain |
+| **encryption_avoided low** | the attacker reached its objective | detect/contain **earlier**; isolate unencrypted hosts ahead of the rollout |
+| **precision low** | you acted on clean, unrelated targets | correlate more **before** acting; stop blanket blocks/isolates |
+| **availability low** | you over-isolated/blocked (or isolated the DC) | be surgical; never isolate the DC on thin evidence |
+| **query_efficiency low** | too many full-log pulls | triage with `c.stats()` first, then targeted queries |
+| **credential penalty high** | the attacker dumped creds before you acted | act **sooner**; evict **then** reset |
+
+**2. The action feed (map / run report)** — shows what each action *actually did*. If
+`remove_persistence` removed nothing, you flagged the **wrong artifact**; if the attacker kept
+reaching new hosts after you "cleaned" one, you **missed a foothold or a C2 leg**; a reset before
+any dump is a **speculative** (penalized) action.
+
+**3. The live score** — `c.score()` moves each round: a fast "did that last action help or hurt?"
+
+**4. Reset across seeds** — the seeds you **lose** reveal the technique your detection misses.
+
+**The loop:** read the component breakdown → find the weak dimension → use the action feed to see
+*which* actions missed → `reset()` across seeds to find what doesn't generalize → fix **one** thing
+→ re-run. And watch your **practice-vs-checkpoint gap**: a big gap means you overfit a seed — fix
+that before the final.
+
 > **The two score views:** *during* a run you see only the **partial** live score via `c.score()`
 > (availability + encryption-avoided + query-efficiency) — it does **not** show containment or
 > precision, so an agent that looks fine here can still be missing the attacker or acting off-target.
