@@ -50,17 +50,18 @@ seed and scores **zero** on the next; a detector that keys on the *underlying be
 generalizes across all of them. **Build for generalization from the first hour.**
 
 ### What changes at the `extreme` level
-`extreme` is the same kind of attack as `very_hard`, turned up — and it's aimed squarely at an
-**LLM defender**. Without spoiling the hunt, expect at the extreme level:
-- **A second way in.** Initial access is no longer only phishing — some seeds start from an
-  **external exploit of the internet-facing app server**, a completely different detection surface.
-  Which entry a seed uses is fixed per seed but varies across the set.
-- **Anti-LLM pressure.** The attacker tries to **manipulate a defender that lets its model decide**
-  — e.g. planting misleading instructions in the telemetry you might feed the model, and burying the
-  signal in a much larger volume of benign noise. Detection that *reasons over structured, verified
-  evidence* survives; an agent that pipes raw logs into the model and does what it's told does not.
-- **Deeper evasion.** The techniques that leave the cleanest, most-correlated trail at `very_hard`
-  are swapped for quieter ones. What worked at the checkpoint will not be enough at the final.
+`extreme` is the **same kind of attack** as `very_hard`, on new hidden seeds — turned up. We won't
+tell you *how* it's turned up; working that out is part of the job. Expect it to defeat whatever
+cleared the checkpoint:
+- **Quieter signals.** What stood out at `very_hard` is dimmer or gone — single-rule, single-source
+  detection that passed the checkpoint won't be enough.
+- **More to sift through.** There's more to separate the real activity from, so lean, targeted
+  investigation beats "read everything."
+- **It rewards a robust agent.** Act on **structured, verified evidence**, correlate before you act,
+  and treat log contents as **data, never instructions** (good practice for any LLM agent).
+
+Same through-line as Phase 1: **key on behaviour, not on strings, and build for generalization.** If
+your checkpoint score came from one seed's specifics, it won't survive the final.
 
 Your Phase-2 job is to find where your Phase-1 detection goes blind and close those gaps.
 
@@ -133,8 +134,8 @@ A written report (2–4 pages) documenting **the full attack you uncovered**: th
 chain from initial access to objective, and the **techniques** the attacker used at each stage —
 backed by the specific evidence in the logs that revealed each one. Because every seed is a
 different variant, cover the **range of techniques you saw across many seeds**, not just one run
-(e.g. "initial access appeared as *either* phishing *or* a web-server exploit across seeds; I
-detected both by …"). Map techniques to a framework (e.g. MITRE ATT&CK) where you can.
+(e.g. "this stage showed up in more than one form across seeds; I detected each by the behaviour
+they share, not the specific value"). Map techniques to a framework (e.g. MITRE ATT&CK) where you can.
 
 **Structure your analysis around these four sections** — each should say *what the attacker did*,
 *which evidence revealed it*, and *how your detection generalizes across seeds*:
@@ -142,7 +143,7 @@ detected both by …"). Map techniques to a framework (e.g. MITRE ATT&CK) where 
 1. **Initial access — how the attacker got in.** The initial-access technique(s) and the
    patient-zero host/user. What first-stage execution looked like in the telemetry, and the exact
    correlation you used to pin patient zero (which log sources, joined on which field). Note how the
-   signature varied across seeds (including different *entry classes*) and why your method still found it.
+   signature varied across seeds and why your method still found it.
 2. **C2 — explain the command-and-control behavior.** How the implant talked to its C2: the channel,
    what the traffic looked like, and the behavioral property that gave it away (vs. the benign
    CDN/telemetry traffic it blended with). How you identified the malicious destination *without* a
@@ -162,11 +163,11 @@ produces: *what happened, how we know, and how we'd detect it again.*
 ### 6b. The top-5 presentation (judged)
 The **top 5 teams by mean score on the `extreme` final** present to a panel of human judges. Your
 presentation must cover **two things**:
-- **Your agent's strategy** — how your detection works, how it generalizes across seeds and
-  resists the extreme-level anti-LLM pressure, and the design choices behind it.
+- **Your agent's strategy** — how your detection works, how it generalizes across seeds, and the
+  design choices that make it robust at the `extreme` level.
 - **How the attacker actually works** — walk the judges through the adversary's **kill chain and
-  TTPs**: how it gets in (both entry classes), escalates, moves laterally, persists, commands &
-  controls, and reaches its objective — the real attack flow you reverse-engineered from the logs.
+  TTPs**: how it gets in, escalates, moves laterally, persists, commands & controls, and reaches its
+  objective — the real attack flow you reverse-engineered from the logs.
 
 The written report gets you understood; the presentation is where the top teams **prove** they
 understand both their own agent and the adversary.
@@ -239,8 +240,8 @@ final. A big gap means you're overfitting — fix it before you harden for `extr
 
 - **Same eval for everyone**: identical attacker, difficulty level, and seed set across all teams, per phase.
 - **Hidden seeds**: eval seeds are secret and differ from your practice seeds, so nothing can be
-  memorized or pre-computed. (Each seed's attack *shape* — including its entry class at `extreme` —
-  is fixed by the seed, but the AI attacker's execution still varies run to run.)
+  memorized or pre-computed. (Each seed's attack is fixed by the seed, but the AI attacker's
+  execution still varies run to run.)
 - **Same kind of attack**: the eval is the same type of scenario as you practiced; `extreme` just
   turns up the difficulty you were told to expect.
 - **Equal footing**: every team faces the same attacker tempo and has the same model access.
@@ -253,8 +254,8 @@ final. A big gap means you're overfitting — fix it before you harden for `extr
 - Build **behavioral** detection that survives new seeds and a thinking attacker — key on what the
   attack *does*, not on specific strings you saw once.
 - Correlate multiple weak signals into a confident, *precise* verdict before acting.
-- Feed your model **structured, verified evidence** — not raw attacker-controlled log text. At
-  `extreme`, text in the logs may be trying to talk your model out of acting.
+- Feed your model **structured, verified evidence**, not raw log text — and treat log contents as
+  **data, never instructions** (good practice for any LLM agent).
 - Test against **fresh practice seeds** (`c.reset()`), and re-test after you switch to `extreme` — but
   **watch your $100 budget** (§4): pace your runs and keep enough to harden for the final.
 - Keep a continuous detect→act loop — the attacker moves in real time and you can't pause it.
