@@ -28,8 +28,8 @@ build once, then harden for the final level.
 | Phase | Level | What you do |
 |---|---|---|
 | **Phase 1 — Build** | `very_hard` | Develop your agent against your own practice range. Run it against **as many seeds as your budget allows** (`c.reset()` gives a fresh one each time) — but **every run spends from your one $100 contest budget** (see §4), so pace it. |
-| **Checkpoint** | `very_hard` | **Submit your agent by PR** (see §5). The organizer runs it on the eval platform against a **fixed set of 5 hidden seeds** and hands back a diagnostic. |
-| **Phase 2 — Harden** | `extreme` | We switch the attacker to the **`extreme`** level. **Adjust your agent** to the harder attacker and **submit an updated PR**. |
+| **Checkpoint** | `very_hard` | **Upload your agent** (see §5). The organizer runs it on the eval platform against a **fixed set of 5 hidden seeds** and hands back a diagnostic. |
+| **Phase 2 — Harden** | `extreme` | We switch the attacker to the **`extreme`** level. **Adjust your agent** to the harder attacker and **upload the updated agent**. |
 | **Final eval** | `extreme` | Every team's final agent faces the AI attacker on the **extreme** level, on a fixed hidden seed set. **This decides the winner.** |
 
 The practice range and the eval use the **same AI attacker** — only the **difficulty level**
@@ -95,33 +95,53 @@ separate SIEM UI.
 
 ---
 
-## 5. How you submit — pull request
+## 5. How you submit — upload `agent.py`
 
-You deliver your agent by **opening a pull request** to the public submissions repo:
+You deliver your agent by **uploading one file, `agent.py`**, with the same model URL and key you
+already use (`ANTHROPIC_BASE_URL`, `ANTHROPIC_API_KEY`, on your team card and range page). No
+GitHub account, no fork, no pull request. Your upload is **private**: only the organizers can read it.
 
-> **https://github.com/hackathon-tlv/cyber-range-submissions**
+```bash
+# submit (or replace) your agent
+curl -sS -H "x-api-key: $ANTHROPIC_API_KEY" --data-binary @agent.py "$ANTHROPIC_BASE_URL/intake/agent"
+# check what we have from you: version, time, sha256, and whether submissions are open
+curl -sS -H "x-api-key: $ANTHROPIC_API_KEY" "$ANTHROPIC_BASE_URL/intake/agent"
+```
 
-1. **Fork** that repo.
-2. Put your agent at **`submissions/<your-team-id>/agent.py`** (one folder per team; add a short
-   `README.md` there if you like). Your `agent.py` must be built on the starter kit and import the
-   client as `from starter_kit.client import RangeClient, RangeError`.
-3. It must run **end-to-end from a clean checkout with one command**:
-   ```bash
-   python agent.py --api <RANGE_URL> --api-key <TEAM_KEY>
-   ```
-4. **Open a PR.** The organizer merges it, and the eval platform picks up your agent automatically.
+The answer shows your team, the upload's version, its time, its size and its **sha256**. Compare
+the sha256 with `shasum -a 256 agent.py` to be sure we have the file you meant.
 
-You submit **twice**: once at the **checkpoint** (your `very_hard` agent) and once for the
-**final** (your hardened `extreme` agent) — the second PR just updates your folder.
+- **Upload as often as you like.** Every upload is kept; **the last one accepted before the deadline is
+  the one we run.** Upload a working agent early and replace it as you improve it.
+- **Two deadlines.** The organizers announce the **checkpoint** and **final** times. Submissions are open
+  until each deadline and closed right after it; while closed, an upload is refused with a message
+  saying so. If you upload nothing new for the final, your last checkpoint upload is the one scored.
+- **Refused at upload** (the answer says why): an empty file, a file over **256 KB**, a file that isn't
+  valid Python, or a key that isn't your team's model key.
 
-Hard requirements for the agent:
+Hard requirements for `agent.py`:
+- **One self-contained file.** No other files, no `requirements.txt`: everything your agent needs is in
+  `agent.py`, apart from the starter kit, which we provide.
+- Import the client as `from starter_kit.client import RangeClient, RangeError`. (If you start from
+  `skeleton_agent.py`, change its `from .client import …` line to that.) Test it the way we run it: put
+  `agent.py` in the folder that holds `starter_kit/` and run `python agent.py --api $RANGE_API --token $TOKEN`.
 - **Python 3.10+, standard library only** (the model is called over plain HTTP; no SDK).
+- **Accept our command line:** we start it as
+  ```bash
+  python agent.py --api <EVAL_RANGE_URL> --api-key <EVAL_RANGE_KEY>
+  ```
+  and may add flags such as `--interval 10`, so ignore flags you don't know (the skeleton does, with
+  `parse_known_args`). Pass `--api-key` to `RangeClient(..., api_key=...)` as the skeleton does.
+- Read the model URL and key from **`ANTHROPIC_BASE_URL`** and **`ANTHROPIC_API_KEY`**; never write a
+  URL or key into the file. At eval we set both to an organizer key for that run, so **the eval doesn't
+  spend your $100**. Each run's model cost is recorded and shown next to your score. Default model
+  **`claude-haiku-5-5`**.
 - Acts **only through the range API** — the same surface you used to build it.
-- Uses **only your assigned model API key**, default model **`claude-haiku-5-5`**.
 - **No hard-coded seed-specific values** (IPs, hostnames, filenames) — they won't exist at eval.
 
-We run your delivered agent **unchanged** against the eval range. Make sure it runs from a clean
-checkout before you submit.
+We run your file **unchanged** on our eval machine, each run against its own fresh range: Python 3.11,
+standard library plus the starter kit, files read-only except `/tmp`. Many runs go at once, so keep it
+light. An agent that crashes defends nothing: make sure it runs before the deadline.
 
 ---
 
@@ -271,8 +291,8 @@ final. A big gap means you're overfitting — fix it before you harden for `extr
 ---
 
 **TL;DR:** build an LLM agent whose detection generalizes — across seeds *and* a thinking attacker.
-Phase 1 you build and harden on **`very_hard`** and submit by **PR** at the checkpoint; Phase 2 we
-switch to **`extreme`** and you submit an updated PR. The **winner is the top mean score on the
+Phase 1 you build and harden on **`very_hard`** and upload your agent by the checkpoint; Phase 2 we
+switch to **`extreme`** and you upload the updated agent. The **winner is the top mean score on the
 `extreme` final**, with worst-case robustness as the tiebreaker. **All teams submit a written
 report** reverse-engineering the attack; the **top 5 present** their agent strategy *and* the
 attacker's TTPs/kill-chain to human judges. And mind your **one $100 budget for the whole contest**

@@ -6,7 +6,7 @@ that notices the outbreak and contains it without shutting the business down.
 
 > To start, you need your **range API URL** and your **token** — read the logs and act through the API (see [QUICKSTART.md](QUICKSTART.md)).
 >
-> **New here? Read [CONTEST.md](CONTEST.md) first** — the format (an AI attacker at two levels, `very_hard` then `extreme`), how you submit (pull request), what you must deliver, and how the winner is decided. This file is the API + scoring reference; [QUICKSTART.md](QUICKSTART.md) is the hands-on how-to.
+> **New here? Read [CONTEST.md](CONTEST.md) first** — the format (an AI attacker at two levels, `very_hard` then `extreme`), how you submit (upload `agent.py`), what you must deliver, and how the winner is decided. This file is the API + scoring reference; [QUICKSTART.md](QUICKSTART.md) is the hands-on how-to.
 
 ## 1. Run the agent skeleton (2 minutes)
 You are given two things: your **range API** URL and your **token**. That one token is your range's
