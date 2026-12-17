@@ -16,14 +16,19 @@ You are given two things: your **range API** URL and your **token**. That one to
 evidence you gather, and it already wires up the model and **every** response action. No SDK — the
 model is called over plain HTTP, so it stays dependency-free.
 
+It all runs **locally** — your agent is a Python script on your own machine. `git clone` the repo and
+run every command from the **repo root** (the folder that contains `starter_kit/`); `python -m
+starter_kit.…` resolves only from there. (Full step-by-step in [QUICKSTART.md](QUICKSTART.md).)
+
 ```bash
+git clone https://github.com/hackathon-tlv/cyber-range-starter-kit.git && cd cyber-range-starter-kit
 export RANGE_API=<your range url>  TOKEN=<your token>                                     # both from the organizer
 export ANTHROPIC_BASE_URL=https://...  ANTHROPIC_API_KEY=sk-...                          # the LLM gateway + your team's key (team card)
 python -m starter_kit.skeleton_agent --api $RANGE_API --token $TOKEN                    # react each round
 python -m starter_kit.skeleton_agent --api $RANGE_API --token $TOKEN --iterations 5     # 5 rounds then stop
 ```
 It ships as a **day-zero skeleton**: `gather_evidence` returns nothing, so it takes no action and scores ~0. **Your whole job is to build the detection in `gather_evidence`** — discover what the attack does from the logs and surface the malicious hosts/indicators/artifacts — the model only decides from the evidence you feed it. This is where the contest is won: the correlation logic is yours to invent. See [QUICKSTART.md](QUICKSTART.md) for the hunting method (we do **not** tell you what the attack looks like).
-Python 3.10+, standard library only. Your key works with `claude-haiku-5-5` (the default) and carries **one $100 budget for the ENTIRE contest** — both levels (`very_hard` + `extreme`) and **both agents**: the AI attacker on your practice range *and* your defender's model calls both draw on it. Every practice run spends from it, so pace yourself and keep enough to harden for `extreme`; when it's gone you can't run anymore, so make sure your best agent is already submitted. Check what's left with `curl -H "x-api-key: $ANTHROPIC_API_KEY" "$ANTHROPIC_BASE_URL/key/info"` (see [CONTEST.md](CONTEST.md) §4). For long answers, use `"stream": true`: a reply that sends nothing for 120 s is cut, and still costs you.
+Python 3.9 (the eval machine runs 3.9 — avoid 3.10+ syntax like `X | Y` type unions and `match`), standard library only. Your key works with `claude-haiku-5-5` (the default) and carries **one $100 budget for the ENTIRE contest** — both levels (`very_hard` + `extreme`) and **both agents**: the AI attacker on your practice range *and* your defender's model calls both draw on it. Every practice run spends from it, so pace yourself and keep enough to harden for `extreme`; when it's gone you can't run anymore, so make sure your best agent is already submitted. Check what's left with `curl -H "x-api-key: $ANTHROPIC_API_KEY" "$ANTHROPIC_BASE_URL/key/info"` (see [CONTEST.md](CONTEST.md) §4). For long answers, use `"stream": true`: a reply that sends nothing for 120 s is cut, and still costs you.
 
 ## 2. What you can look at
 `from starter_kit.client import RangeClient; c = RangeClient(RANGE_API, token=TOKEN)`

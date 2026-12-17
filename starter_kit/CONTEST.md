@@ -125,7 +125,10 @@ Hard requirements for `agent.py`:
 - Import the client as `from starter_kit.client import RangeClient, RangeError`. (If you start from
   `skeleton_agent.py`, change its `from .client import …` line to that.) Test it the way we run it: put
   `agent.py` in the folder that holds `starter_kit/` and run `python agent.py --api $RANGE_API --token $TOKEN`.
-- **Python 3.10+, standard library only** (the model is called over plain HTTP; no SDK).
+- **Python 3.9, standard library only** (the model is called over plain HTTP; no SDK). The eval machine
+  runs **Python 3.9**, so write 3.9-compatible code: **don't** use `X | Y` type unions (use
+  `Optional[X]` / `Union[X, Y]`, or add `from __future__ import annotations`), the `match` statement, or
+  other 3.10+ syntax — they raise `TypeError`/`SyntaxError` on load and your agent scores nothing.
 - **Accept our command line:** we start it as
   ```bash
   python agent.py --api <EVAL_RANGE_URL> --api-key <EVAL_RANGE_KEY>
@@ -139,7 +142,7 @@ Hard requirements for `agent.py`:
 - Acts **only through the range API** — the same surface you used to build it.
 - **No hard-coded seed-specific values** (IPs, hostnames, filenames) — they won't exist at eval.
 
-We run your file **unchanged** on our eval machine, each run against its own fresh range: Python 3.11,
+We run your file **unchanged** on our eval machine, each run against its own fresh range: Python 3.9,
 standard library plus the starter kit, files read-only except `/tmp`. Many runs go at once, so keep it
 light. An agent that crashes defends nothing: make sure it runs before the deadline.
 

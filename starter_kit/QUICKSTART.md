@@ -11,12 +11,37 @@ You were given two things: your **range API URL** and your **token**. That one t
 Put it in `TOKEN` (and pass it as `--token` when you run the agent). There's no separate "API key" to
 hunt for — this token is all you need.
 
+### Run it on your own machine — setup (once)
+
+Everything runs **locally**: your agent is a Python script on your laptop that talks to your range
+and the model gateway over HTTPS. There's nothing to deploy.
+
+```bash
+git clone https://github.com/hackathon-tlv/cyber-range-starter-kit.git
+cd cyber-range-starter-kit          # run every command from the REPO ROOT (the folder that
+                                    # contains the starter_kit/ package) — `python -m starter_kit.…`
+                                    # only resolves from here, not from inside starter_kit/.
+```
+
+Then set the four values you were given — `RANGE_API` + `TOKEN` (from the organizer / your range's
+token button) and `ANTHROPIC_BASE_URL` + `ANTHROPIC_API_KEY` (the gateway + your team key, from your
+team card):
+
 ```bash
 export RANGE_API=<your range url>
 export TOKEN=<your token>
+export ANTHROPIC_BASE_URL=<gateway url>
+export ANTHROPIC_API_KEY=<your team key>
 ```
 
-Python 3.10+, standard library only. Nothing to install.
+> **Tip — don't re-export every shell:** drop those four lines (as `RANGE_API=...`, `TOKEN=...`,
+> `ANTHROPIC_BASE_URL=...`, `ANTHROPIC_API_KEY=...`) into a **`starter_kit/.env`** file — the agent
+> auto-loads it on startup. The range's **token button gives you this exact block** ready to paste.
+
+Python 3.9 (the eval machine's version — write 3.9-compatible code, no `X | Y` type unions or `match`
+statements), standard library only. Nothing to install. Your defender agent runs on **Haiku 5.5**
+(`claude-haiku-5-5`) — the skeleton's default model — the fastest, cheapest model, which keeps you
+inside the real-time loop and your budget.
 
 ---
 
