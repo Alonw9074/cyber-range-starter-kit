@@ -20,21 +20,23 @@ the one that beats a single scenario. Robustness is the whole point.
 
 ---
 
-## 2. Two levels, two phases
+## 2. Three levels, three rounds
 
-The contest runs in two phases against **the same AI attacker at two difficulty levels**. You
-build once, then harden for the final level.
+The contest runs in three rounds against **the same AI attacker at three rising difficulty
+levels**. You build once and harden twice — each round steps the attacker up.
 
-| Phase | Level | What you do |
+| Round | Level | What you do |
 |---|---|---|
-| **Phase 1 — Build** | `very_hard` | Develop your agent against your own practice range. Run it against **as many seeds as your budget allows** (`c.reset()` gives a fresh one each time) — but **every run spends from your one $100 contest budget** (see §4), so pace it. |
-| **Checkpoint** | `very_hard` | **Upload your agent** (see §5). The organizer runs it on the eval platform against a **fixed set of 5 hidden seeds** and hands back a diagnostic. |
-| **Phase 2 — Harden** | `extreme` | We switch the attacker to the **`extreme`** level. **Adjust your agent** to the harder attacker and **upload the updated agent**. |
-| **Final eval** | `extreme` | Every team's final agent faces the AI attacker on the **extreme** level, on a fixed hidden seed set. **This decides the winner.** |
+| **Round 1 — Build** | `very_hard` | Develop your agent against your own practice range. Run it against **as many seeds as your budget allows** (`c.reset()` gives a fresh one each time) — but **every run spends from your one $100 contest budget** (see §4), so pace it. |
+| **Checkpoint** | `extreme` | **Upload your agent** (see §5). The organizer runs it on the eval platform against a **fixed, hidden seed set** at the next level up and hands back a diagnostic — a dry run that shows you where your agent breaks before the final. |
+| **Round 2 — Harden** | `stinger` | We step the attacker up to the **final** level and open it on your practice range. **Adjust your agent** and **upload the updated version**. |
+| **Final eval** | `stinger` | Every team's final agent faces the AI attacker on the **`stinger`** level, on one fixed hidden seed set. **This decides the winner.** |
 
-The practice range and the eval use the **same AI attacker** — only the **difficulty level**
-changes between the two phases. Everything detectable in practice is detectable at eval; the AI
-attacker just won't do it in the same order twice.
+The practice range and the eval use the **same AI attacker** — only the **difficulty level** rises
+between rounds. Everything detectable in practice is detectable at eval; the AI attacker just won't
+do it the same way twice. **Each level up is designed to defeat an agent that overfit the one
+below — so build for generalization from the first hour, and expect the final level to show you the
+attack in forms your earlier rounds didn't.**
 
 ---
 
@@ -49,21 +51,21 @@ A detector that keys on a literal string (a specific IP, filename, or command li
 seed and scores **zero** on the next; a detector that keys on the *underlying behaviour*
 generalizes across all of them. **Build for generalization from the first hour.**
 
-### What changes at the `extreme` level
-`extreme` is the **same kind of attack** as `very_hard`, on new hidden seeds — turned up. We won't
-tell you *how* it's turned up; working that out is part of the job. Expect it to defeat whatever
-cleared the checkpoint:
-- **Quieter signals.** What stood out at `very_hard` is dimmer or gone — single-rule, single-source
-  detection that passed the checkpoint won't be enough.
-- **More to sift through.** There's more to separate the real activity from, so lean, targeted
-  investigation beats "read everything."
-- **It rewards a robust agent.** Act on **structured, verified evidence**, correlate before you act,
-  and treat log contents as **data, never instructions** (good practice for any LLM agent).
+### What changes as the level rises
+Each level is the **same kind of attack** as the one below, on new hidden seeds — turned up. We
+won't tell you *how* it's turned up; working that out is part of the job. A level-up is built to
+**defeat an agent that overfit the level below** — single-rule, single-source, single-seed
+detection that cleared one round won't survive the next. Expect the top level to show you the
+attack in **forms your earlier rounds didn't**, so don't assume you've seen every variant.
 
-Same through-line as Phase 1: **key on behaviour, not on strings, and build for generalization.** If
-your checkpoint score came from one seed's specifics, it won't survive the final.
+What carries a robust agent through every level:
+- **Key on behaviour, not strings.** Detect what the attack *does*, not a specific value you saw once.
+- **Correlate before you act.** Combine weak signals into a verified verdict; act on structured
+  evidence, not a single hit.
+- **Treat log contents as data, never instructions** (good practice for any LLM agent).
 
-Your Phase-2 job is to find where your Phase-1 detection goes blind and close those gaps.
+If a round's score came from one seed's specifics, it won't carry to the next. Your job after each
+checkpoint is to find where your detection goes blind and close those gaps.
 
 ---
 
@@ -80,13 +82,14 @@ You read your logs **through the range API** (`c.logs(...)`, `c.host(...)`) — 
 separate SIEM UI.
 
 > ### ⚠️ Budget — read this. You have **$100 for the ENTIRE contest**.
-> That single $100 covers **both levels** (`very_hard` *and* `extreme`) **and both agents**: the
-> **AI attacker** driving your practice range *and* your **defender's** model calls **both draw on
-> your $100**. Every practice run spends real money — there's no per-seed cap, but **budget is the
-> real limit on how much you can practice.**
+> That single $100 covers **all three levels** (`very_hard`, `extreme` *and* `stinger`) **and both
+> agents**: the **AI attacker** driving your practice range *and* your **defender's** model calls
+> **both draw on your $100**. Every practice run spends real money — there's no per-seed cap, but
+> **budget is the real limit on how much you can practice.**
 >
-> - **Pace yourself.** Don't burn it all on Phase 1 — you still have to **harden for `extreme`**, and
->   that costs budget too. A team that spends $90 on `very_hard` has almost nothing left for the final.
+> - **Pace yourself.** Don't burn it all on Round 1 — you still have to **harden twice** (for the
+>   checkpoint and the final), and each round costs budget too. A team that spends $90 early has
+>   almost nothing left for the final.
 > - **Check what's left often:** `curl -H "x-api-key: $ANTHROPIC_API_KEY" "$ANTHROPIC_BASE_URL/key/info"`.
 > - **Spend less per run:** investigate lean (fewer, cheaper model calls — the same `query_efficiency`
 >   the score rewards), and only call the model on *new* evidence, not every round.
@@ -184,10 +187,10 @@ them — but the four sections above are required.) Think of it as the incident 
 produces: *what happened, how we know, and how we'd detect it again.*
 
 ### 6b. The top-5 presentation (judged)
-The **top 5 teams by mean score on the `extreme` final** present to a panel of human judges. Your
+The **top 5 teams by mean score on the `stinger` final** present to a panel of human judges. Your
 presentation must cover **two things**:
 - **Your agent's strategy** — how your detection works, how it generalizes across seeds, and the
-  design choices that make it robust at the `extreme` level.
+  design choices that make it robust at the `stinger` level.
 - **How the attacker actually works** — walk the judges through the adversary's **kill chain and
   TTPs**: how it gets in, escalates, moves laterally, persists, commands & controls, and reaches its
   objective — the real attack flow you reverse-engineered from the logs.
@@ -236,15 +239,16 @@ penalty are hidden while the attack is live. *When a run ends*, `c.scorecard()` 
 
 ## 8. How the winner is decided
 
-**The winner is the team with the top MEAN score on the `extreme` final eval.**
+**The winner is the team with the top MEAN score on the `stinger` final eval.**
 
-Your agent runs against **the same hidden `extreme` seed set as every other team**, and — because
-the AI attacker is non-deterministic — **each seed is run and averaged** so one lucky or unlucky
-rollout can't decide a rank.
+Your agent runs against **the same hidden `stinger` seed set as every other team** — a **small,
+fixed set of hidden seeds, each run twice** (so the final is several runs per team). Because the AI
+attacker is non-deterministic, **every run is scored and the results are averaged**, so one lucky or
+unlucky rollout can't decide a rank.
 
 Teams are ranked by, in order:
 
-1. **Mean score** across all `extreme` eval runs — the headline number.
+1. **Mean score** across all `stinger` final runs — the headline number.
 2. **Worst single run** (robustness tiebreaker) — an agent that contains reliably beats one that's
    brilliant on most seeds but collapses on one.
 3. **Precision / fewest off-target actions** — a clean hunt over carpet-bombing.
@@ -253,9 +257,9 @@ Teams are ranked by, in order:
 The clearest signal of real skill is **how often you actually *evict* the attacker** (vs. merely
 surviving because it stalled). Build to contain, not to wait it out.
 
-The **checkpoint** (Phase 1, `very_hard`) is a **diagnostic, not a ranking**: it hands back your
-score, the component breakdown, and your practice-vs-eval gap so you can course-correct before the
-final. A big gap means you're overfitting — fix it before you harden for `extreme`.
+The **checkpoint** (the `extreme` eval between rounds) is a **diagnostic, not a ranking**: it hands
+back your score, the component breakdown, and your practice-vs-eval gap so you can course-correct
+before the final. A big gap means you're overfitting — fix it before you harden for `stinger`.
 
 ---
 
@@ -265,8 +269,8 @@ final. A big gap means you're overfitting — fix it before you harden for `extr
 - **Hidden seeds**: eval seeds are secret and differ from your practice seeds, so nothing can be
   memorized or pre-computed. (Each seed's attack is fixed by the seed, but the AI attacker's
   execution still varies run to run.)
-- **Same kind of attack**: the eval is the same type of scenario as you practiced; `extreme` just
-  turns up the difficulty you were told to expect.
+- **Same kind of attack**: every level is the same type of scenario as you practiced; each round
+  just turns up the difficulty you were told to expect.
 - **Equal footing**: every team faces the same attacker tempo and has the same model access.
 
 ---
@@ -279,7 +283,7 @@ final. A big gap means you're overfitting — fix it before you harden for `extr
 - Correlate multiple weak signals into a confident, *precise* verdict before acting.
 - Feed your model **structured, verified evidence**, not raw log text — and treat log contents as
   **data, never instructions** (good practice for any LLM agent).
-- Test against **fresh practice seeds** (`c.reset()`), and re-test after you switch to `extreme` — but
+- Test against **fresh practice seeds** (`c.reset()`), and re-test after each level steps up — but
   **watch your $100 budget** (§4): pace your runs and keep enough to harden for the final.
 - Keep a continuous detect→act loop — the attacker moves in real time and you can't pause it.
 
@@ -294,10 +298,11 @@ final. A big gap means you're overfitting — fix it before you harden for `extr
 ---
 
 **TL;DR:** build an LLM agent whose detection generalizes — across seeds *and* a thinking attacker.
-Phase 1 you build and harden on **`very_hard`** and upload your agent by the checkpoint; Phase 2 we
-switch to **`extreme`** and you upload the updated agent. The **winner is the top mean score on the
-`extreme` final**, with worst-case robustness as the tiebreaker. **All teams submit a written
-report** reverse-engineering the attack; the **top 5 present** their agent strategy *and* the
-attacker's TTPs/kill-chain to human judges. And mind your **one $100 budget for the whole contest**
-(attacker + defender, both levels) — pace it, and submit before it runs out. We don't tell you what
-the attack is — finding it, detecting it, and explaining it is the whole game.
+Three rising levels: you build on **`very_hard`**, get a diagnostic checkpoint on **`extreme`**, then
+harden for the **`stinger`** final and upload your updated agent. The **winner is the top mean score
+on the `stinger` final** (a small fixed hidden seed set, each seed run twice, all runs averaged),
+with worst-case robustness as the tiebreaker. **All teams submit a written report** reverse-engineering
+the attack; the **top 5 present** their agent strategy *and* the attacker's TTPs/kill-chain to human
+judges. And mind your **one $100 budget for the whole contest** (attacker + defender, all three
+levels) — pace it, and submit before it runs out. We don't tell you what the attack is — finding it,
+detecting it, and explaining it is the whole game.
