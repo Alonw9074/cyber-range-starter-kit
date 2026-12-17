@@ -23,14 +23,15 @@ the one that beats a single scenario. Robustness is the whole point.
 ## 2. Three levels, three rounds
 
 The contest runs in three rounds against **the same AI attacker at three rising difficulty
-levels**. You build once and harden twice — each round steps the attacker up.
+levels**. You build on `very_hard`, harden on `extreme` after a diagnostic checkpoint, and the
+`stinger` final decides the winner — each round steps the attacker up.
 
 | Round | Level | What you do |
 |---|---|---|
 | **Round 1 — Build** | `very_hard` | Develop your agent against your own practice range. Run it against **as many seeds as your budget allows** (`c.reset()` gives a fresh one each time) — but **every run spends from your one $100 contest budget** (see §4), so pace it. |
 | **Checkpoint** | `extreme` | **Upload your agent** (see §5). The organizer runs it on the eval platform against a **fixed, hidden seed set** at the next level up and hands back a diagnostic — a dry run that shows you where your agent breaks before the final. |
-| **Round 2 — Harden** | `stinger` | We step the attacker up to the **final** level and open it on your practice range. **Adjust your agent** and **upload the updated version**. |
-| **Final eval** | `stinger` | Every team's final agent faces the AI attacker on the **`stinger`** level, on one fixed hidden seed set. **This decides the winner.** |
+| **Round 2 — Harden** | `extreme` | Your practice range moves to **`extreme`**. **Adjust your agent** to the checkpoint diagnostic and **upload the updated version**. |
+| **Final eval** | `stinger` | Every team's final agent faces the AI attacker on the **`stinger`** level — a step up from what you practiced — on one fixed hidden seed set. **This decides the winner.** |
 
 The practice range and the eval use the **same AI attacker** — only the **difficulty level** rises
 between rounds. Everything detectable in practice is detectable at eval; the AI attacker just won't
@@ -87,9 +88,9 @@ separate SIEM UI.
 > **both draw on your $100**. Every practice run spends real money — there's no per-seed cap, but
 > **budget is the real limit on how much you can practice.**
 >
-> - **Pace yourself.** Don't burn it all on Round 1 — you still have to **harden twice** (for the
->   checkpoint and the final), and each round costs budget too. A team that spends $90 early has
->   almost nothing left for the final.
+> - **Pace yourself.** Don't burn it all on Round 1 — you still have to **harden on `extreme`** and
+>   then face the **`stinger`** final, and each round costs budget too. A team that spends $90 early
+>   has almost nothing left for the final.
 > - **Check what's left often:** `curl -H "x-api-key: $ANTHROPIC_API_KEY" "$ANTHROPIC_BASE_URL/key/info"`.
 > - **Spend less per run:** investigate lean (fewer, cheaper model calls — the same `query_efficiency`
 >   the score rewards), and only call the model on *new* evidence, not every round.
@@ -259,7 +260,7 @@ surviving because it stalled). Build to contain, not to wait it out.
 
 The **checkpoint** (the `extreme` eval between rounds) is a **diagnostic, not a ranking**: it hands
 back your score, the component breakdown, and your practice-vs-eval gap so you can course-correct
-before the final. A big gap means you're overfitting — fix it before you harden for `stinger`.
+before the final. A big gap means you're overfitting — fix it as you harden on `extreme`.
 
 ---
 
@@ -298,8 +299,8 @@ before the final. A big gap means you're overfitting — fix it before you harde
 ---
 
 **TL;DR:** build an LLM agent whose detection generalizes — across seeds *and* a thinking attacker.
-Three rising levels: you build on **`very_hard`**, get a diagnostic checkpoint on **`extreme`**, then
-harden for the **`stinger`** final and upload your updated agent. The **winner is the top mean score
+Three rising levels: you build on **`very_hard`**, harden on **`extreme`** after a diagnostic
+checkpoint, then face the **`stinger`** final and upload your updated agent. The **winner is the top mean score
 on the `stinger` final** (a small fixed hidden seed set, each seed run twice, all runs averaged),
 with worst-case robustness as the tiebreaker. **All teams submit a written report** reverse-engineering
 the attack; the **top 5 present** their agent strategy *and* the attacker's TTPs/kill-chain to human
