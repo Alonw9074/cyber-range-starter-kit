@@ -190,6 +190,29 @@ The two **"done"** rows are the same engine outcome split by *why* it stalled: t
 > name resolution, no business flows. Availability collapses to 0 and the outcome is `contained`,
 > not `evicted`. Isolate the DC only if ransomware is actively encrypting and you have no other option.
 
+### Knowing when to stop your agent
+
+Your agent runs a loop — when should it exit? The run is over the moment the attacker is resolved
+(evicted / contained / stalled / breached); after that nothing you do changes the score, and every
+extra poll just costs query-efficiency. Detect it one of these ways:
+
+1. **Authoritative (and gives your grade): `c.scorecard()`.** It raises/returns **HTTP 409 while the
+   run is live** and returns the **full card once it's over** — so "scorecard stopped 409-ing" *is*
+   your stop signal. Needs your range's **driver `--token`** (the 🔑 Token on the map); without it you
+   get 403.
+2. **Token-free: `GET /sim/pulse` → stop when `"running"` is `false`.** It flips to false the instant
+   the run resolves, for **any** outcome — as prompt as the scorecard, no token needed (you just don't
+   get the grade).
+3. **Last-resort fallback:** watch `ticks` from `c.score()`; if the attack has started and `ticks`
+   stops advancing for ~2 minutes, the world has frozen → stop.
+
+⚠️ **Do _not_ stop only on `c.score()`'s `attacker_won`.** `/score` deliberately reveals *only* a full
+attacker win (it hides `evicted`/`contained` so it can't be used as an answer-key oracle). An agent
+that watches only `attacker_won` **loops forever after it successfully defends.** Use #1 or #2.
+
+(In the scored eval the harness tears the run down for you, so self-stopping is good hygiene — it
+saves query-efficiency budget — not a correctness requirement. On your practice box, stop yourself.)
+
 ---
 
 The shift from "just keep availability up": **being right matters as much as being gentle.** A
