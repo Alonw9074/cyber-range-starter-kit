@@ -1,0 +1,91 @@
+name: Validate Submission
+
+on:
+  pull_request:
+    paths:
+      - 'submissions/**'
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check submission structure
+        run: |
+          set -euo pipefail
+
+          # Only look at added/modified files in submissions/
+          CHANGED=$(git diff --name-only --diff-filter=ACMR origin/main...HEAD -- submissions/)
+
+          if [ -z "$CHANGED" ]; then
+            echo "No submission files changed."
+            exit 0
+          fi
+
+          echo "Changed files:"
+          echo "$CHANGED"
+          echo ""
+
+          ERRORS=0
+
+          # Every changed file must be submissions/<team>/agent.zip
+          while IFS= read -r f; do
+            dir=$(dirname "$f")
+            base=$(basename "$f")
+            team=$(basename "$dir")
+
+            if [ "$base" = ".gitkeep" ]; then
+              continue
+            fi
+
+            # Must be exactly submissions/<team>/agent.zip
+            if [[ ! "$f" =~ ^submissions/team_[0-9]+/agent\.zip$ ]]; then
+              echo "::error file=$f::Invalid path. Must be submissions/<your-team>/agent.zip"
+              ERRORS=$((ERRORS + 1))
+              continue
+            fi
+
+            # Check file size (max 1MB)
+            SIZE=$(stat -c%s "$f" 2>/dev/null || stat -f%z "$f" 2>/dev/null)
+            if [ "$SIZE" -gt 1048576 ]; then
+              echo "::error file=$f::ZIP too large (${SIZE} bytes, max 1048576)"
+              ERRORS=$((ERRORS + 1))
+            fi
+
+            # Check it's actually a ZIP
+            if ! file "$f" | grep -qi "zip"; then
+              echo "::error file=$f::Not a valid ZIP file"
+              ERRORS=$((ERRORS + 1))
+              continue
+            fi
+
+            # Check it's password-protected (unzip -t without password should fail)
+            if unzip -t "$f" 2>&1 | grep -q "No errors detected"; then
+              echo "::error file=$f::ZIP is NOT password-protected. Encrypt it with: zip -e -P PASSWORD agent.zip agent.py"
+              ERRORS=$((ERRORS + 1))
+            fi
+
+            echo "✓ $f — valid submission ($SIZE bytes, encrypted)"
+
+          done <<< "$CHANGED"
+
+          # Check no files outside submissions/ were touched
+          ALL_CHANGED=$(git diff --name-only --diff-filter=ACMR origin/main...HEAD)
+          NON_SUB=$(echo "$ALL_CHANGED" | grep -v "^submissions/" || true)
+          if [ -n "$NON_SUB" ]; then
+            echo ""
+            echo "::warning::PR touches files outside submissions/:"
+            echo "$NON_SUB"
+          fi
+
+          if [ "$ERRORS" -gt 0 ]; then
+            echo ""
+            echo "::error::$ERRORS validation error(s) found"
+            exit 1
+          fi
+
+          echo ""
+          echo "All submissions valid."
