@@ -38,8 +38,7 @@ export ANTHROPIC_API_KEY=<your team key>
 > `ANTHROPIC_BASE_URL=...`, `ANTHROPIC_API_KEY=...`) into a **`starter_kit/.env`** file — the agent
 > auto-loads it on startup. The range's **token button gives you this exact block** ready to paste.
 
-Python 3.9 (the eval machine's version — write 3.9-compatible code, no `X | Y` type unions or `match`
-statements), standard library only. Nothing to install. Your defender agent runs on **Haiku 5.5**
+Python 3.11 (the eval sandbox version). **Available packages: Python standard library, `anthropic`, `requests`, and `starter_kit` — nothing else.** The eval sandbox has no internet and no `pip`; any other import will crash with `ImportError`. Submit a **single `agent.py` file** (multi-file agents are not supported). Your defender agent runs on **Haiku 5.5**
 (`claude-haiku-5-5`) — the skeleton's default model — the fastest, cheapest model, which keeps you
 inside the real-time loop and your budget.
 
