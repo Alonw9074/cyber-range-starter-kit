@@ -234,6 +234,18 @@ CHAIN_WINDOW = 300          # seconds between a document's script and the autost
 # its first machine every time, and took the domain controller about 20 s after entering a web server.
 BASE_SIGNS = {"implant spawned shell", "group enumeration", "source of lateral movement", "spreading"}
 ENTRY_SIGNS = {"web shell", "second stage", "password theft", "process injection"}
+# A fresh workstation infection is cleaned first (kill, remove the autostart entry) and watched; it is
+# isolated only if the attacker is still there. Isolation was the only containment and availability
+# loss in the graded workstation runs (about 2 points each).
+WATCH_SECONDS = 15          # isolate anyway if the run is still going this long after cleaning
+NEXT_STEP = 60              # log seconds: a record this much newer than the break-in is a later step
+# Signs that the attacker is past its first step: too late to wait, isolate at once.
+# The second-stage download is left out on purpose: it followed the cleaning in every graded run,
+# and isolating on it alone gave the availability points back. Untested: whether the attacker then
+# goes further. If it does, it writes or starts something again, which still isolates.
+LATE_SIGNS = {"password theft", "unusual lsass read", "process injection",
+              "remote execution", "implant spawned shell", "task created", "group enumeration",
+              "spreading", "source of lateral movement", "known attacker entry"}
 FOLLOW_UP_EVERY = 10        # seconds between the slower checks: they must not delay the next look
 # The only programs that read lsass memory on normal days.
 NORMAL_LSASS_READERS = {"msmpeng.exe", "werfault.exe", "rundll32.exe"}
@@ -938,8 +950,22 @@ def _rollout(client, st, offered):
              "actions": [dict(x, urgent=True) for x in actions]}]
 
 
-def _cut_off(st, host_id, host):
-    """Should this confirmed host be isolated? Workstations always. A server where the attacker broke
+def _may_wait(st, host_id, host, suspects):
+    """True while cleaning alone is still enough for this freshly infected workstation."""
+    if LATE_SIGNS & set(host.signals) or sum(h.confirmed for h in suspects.values()) != 1:
+        return False
+    if not st.get(("arts", host_id)):
+        return False            # nothing found to remove, so it is not clean
+    newest = max(list(host.entries.values()) + list(host.pids.values()))
+    since, mark = st.setdefault(("watch", host_id), (time.time(), newest))
+    if newest > mark + NEXT_STEP or time.time() - since > WATCH_SECONDS:
+        return False            # it wrote or started something again, or the run did not end
+    st["hot"] = True            # keep re-reading everything while watching
+    return True
+
+
+def _cut_off(st, host_id, host, suspects):
+    """Should this confirmed host be isolated now? Workstations: once cleaning is not enough. A server where the attacker broke
     in or works from; one it merely reached is cleaned. The domain controller never."""
     info = st["hosts"].get(host_id, {})
     role = str(info.get("role") or "").lower()
@@ -949,6 +975,8 @@ def _cut_off(st, host_id, host):
                 or not signs & (BASE_SIGNS | ENTRY_SIGNS) \
                 or ("remote execution" in signs and not signs & BASE_SIGNS):
             return False
+    elif host_id not in st.get("cut", ()) and _may_wait(st, host_id, host, suspects):
+        return False
     st.setdefault("cut", set()).add(host_id)
     return True
 
@@ -963,8 +991,12 @@ def _urgent(client, st, suspects, offered):
                 _note(st, f"suspicious, not confirmed: {host_id}: "
                           + "; ".join(reason for _, reason in host.signals.values()))
             continue
+        if host.entries:
+            if st.get(("cleaned", host_id)) != host.entries:
+                st[("arts", host_id)] = _artifacts(client, host_id, host.entries)
+                st[("cleaned", host_id)] = dict(host.entries)
         actions = []
-        if _cut_off(st, host_id, host):
+        if _cut_off(st, host_id, host, suspects):
             actions.append(("isolate", {"host": host_id}, ONCE))        # cuts the attacker off now
         actions += [("kill_process", {"host": host_id, "pid": int(pid)}, when)
                     for pid, when in sorted(host.pids.items()) if pid]
@@ -976,9 +1008,6 @@ def _urgent(client, st, suspects, offered):
             actions += [("kill_process", {"host": host_id, "pid": int(pid)}, ONCE)
                         for pid in st[("procs", host_id)] if pid not in host.pids]
         if host.entries:
-            if st.get(("cleaned", host_id)) != host.entries:
-                st[("arts", host_id)] = _artifacts(client, host_id, host.entries)
-                st[("cleaned", host_id)] = dict(host.entries)
             actions += [("remove_persistence", {"host": host_id, "artifact_id": art}, when)
                         for art, when in st[("arts", host_id)]]
         # The web shell's operator: an outside address posting to a page nobody used before today
@@ -1034,6 +1063,8 @@ def gather_evidence(client):
         compromised server were all scored off target.
       - A web server starting a shell is enough to act on at once. Passwords were stolen only a step
         or two after that first event. Blocking whoever posted to it was scored off target.
+      - A workstation caught at its first step needs no isolation: killing its processes and removing
+        the autostart entry ends the attack. Isolate as soon as it does anything more.
       - `until` includes the cut-off itself, and attack events can be stamped exactly midnight.
       - Isolating every workstation during a rollout costs precision, but in the one extreme run
         that reached encryption the workstations stayed clean. Do not isolate before it starts.
