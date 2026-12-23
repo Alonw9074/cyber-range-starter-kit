@@ -341,7 +341,11 @@ def _state(client):
         if not days:
             return None
         hosts = client.hosts()
-        STATE.update(live=live_day(days) + "T00:00:00Z", rows={}, counts={}, noisy_at=time.time(), seen={},
+        live = live_day(days)
+        # `until` includes its own second and the attack can start at exactly midnight, so the normal
+        # days end one second earlier; otherwise the attacker's first records count as normal
+        before = datetime.strptime(live, "%Y-%m-%d") - timedelta(seconds=1)
+        STATE.update(live=live + "T00:00:00Z", before=before.strftime("%Y-%m-%dT%H:%M:%SZ"), rows={}, counts={}, noisy_at=time.time(), seen={},
                      slow_at=time.time(), slow_for=set(), latest={}, hot=False, raised={}, cut=set(), times={},
                      tgt=None, said=set(), tasks=set(), hosts={h["id"]: h for h in hosts}, names={})
         for h in hosts:
@@ -444,7 +448,7 @@ def _known_accounts(client, st):
     """Accounts that logged on to the domain before the attack."""
     if st["tgt"] is None:
         st["tgt"] = {_short(r.get("target_user")) for r in
-                     _fetch(client, "eventlog", event_id=4768, until=st["live"])}
+                     _fetch(client, "eventlog", event_id=4768, until=st["before"])}
     return st["tgt"]
 
 
@@ -454,7 +458,7 @@ def _in_baseline(client, st, kind, text):
     `contains` also matches inside longer values (github.co in github.com), so compare exactly.
     """
     if (kind, text) not in st["seen"]:
-        found = client.logs(kind, contains=text, until=st["live"], limit=50).get("results", [])
+        found = client.logs(kind, contains=text, until=st["before"], limit=50).get("results", [])
         st["seen"][(kind, text)] = any(str(v).lower() == text for r in found for v in r.values())
     return st["seen"][(kind, text)]
 
@@ -962,8 +966,8 @@ def _may_wait(st, host_id, host, suspects):
     if not SURGICAL_GRACE or LATE_SIGNS & set(host.signals) \
             or sum(h.confirmed for h in suspects.values()) != 1:
         return False
-    if st["hosts"][host_id].get("role") == "workstation" and not st.get(("arts", host_id)):
-        return False
+    if host.entries and not st.get(("arts", host_id)):
+        return False            # an autostart entry was written but cannot be found, so not removed
     return time.time() - st.setdefault(("grace", host_id), time.time()) < SURGICAL_GRACE
 
 
@@ -1054,12 +1058,9 @@ def act_now(client, evidence, say):
         remaining = [x for x in item["actions"] if not x.get("urgent")]
         if urgent:
             say(f"  [evict] {item.get('host') or item['type']}: {'; '.join(item['reasons'])}")
-        if item["type"] == "ransomware_rollout":        # many hosts, a race: all at once
+        if urgent:              # all at once: the attacker's next step is seconds away
             with ThreadPoolExecutor(max_workers=8) as pool:
                 list(pool.map(run, urgent))
-        else:
-            for action in urgent:
-                run(action)
         if remaining:
             left.append(dict(item, actions=remaining))
     return left
