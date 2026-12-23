@@ -501,7 +501,8 @@ def refusal(client, name, args):
         return "only addresses the detection code listed may be blocked"
     if name == "isolate":
         target = str(args.get("host", "")).lower()
-        host = next((h for h in client.hosts()
+        # roles never change, so the list read at the start will do: no request before isolating
+        host = next((h for h in list(STATE.get("hosts", {}).values()) or client.hosts()
                      if target in (str(h["id"]).lower(), str(h.get("hostname")).lower())), {})
         # a server only when the detection code itself decided to, see _cut_off()
         if host.get("role") != "workstation" and not (
@@ -603,6 +604,7 @@ SURGICAL_GRACE = 10
 # Every infected machine fetched its second stage this way, in all 12 recorded attacks. Zeek logs the
 # request with a browser name that none of 45,000 normal requests used.
 STAGE2_AGENT = "MSIE 7.0"
+REWRITE_AFTER = 60          # log seconds: anything the attacker does later than this is a new step
 CHAIN_WINDOW = 300          # seconds between a document's script and the autostart entry it writes
 # Signs that the attacker is past its first step: too late to wait, isolate at once.
 LATE_SIGNS = {"second stage", "password theft", "unknown program started a script", "masquerading",
@@ -711,10 +713,12 @@ def live_day(by_day):
 
 def _state(client):
     if not STATE:
-        days = client.stats().get("by_day") or {}
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            listed = pool.submit(client.hosts)
+            days = client.stats().get("by_day") or {}
+            hosts = listed.result()
         if not days:
             return None
-        hosts = client.hosts()
         live = live_day(days)
         # `until` includes its own second and the attack can start at exactly midnight, so the normal
         # days end one second earlier; otherwise the attacker's first records count as normal
@@ -978,12 +982,14 @@ def _suspect_hosts(client, st):
         name, starter = _base(image), _base(parent)
         if starter and (name in SCRIPT_HOSTS or name in SYSTEM_PROGRAMS):
             if starter not in EVERYDAY_PARENTS:
-                if not _ever(client, st, 1, parent, parent_image=starter):
+                # on a machine already known to be infected there is nothing left to look up
+                if hosts[host_id].certain or not _ever(client, st, 1, parent, parent_image=starter):
                     hosts[host_id].add("unknown program started a script", 4,
                                        f"{starter}, which never started a program before today, started {name}")
                     hosts[host_id].certain = bad = True
             elif name in SCRIPT_HOSTS and starter not in OFFICE and (starter, name) not in EVERYDAY_PAIRS \
-                    and not _ever(client, st, 1, image, parent_image=starter, image=name):
+                    and (hosts[host_id].certain
+                         or not _ever(client, st, 1, image, parent_image=starter, image=name)):
                 hosts[host_id].add("new way to start a script", 3,
                                    f"{starter} started {name} for the first time")
                 bad = True
@@ -1338,13 +1344,12 @@ def _ransomware_warnings(st):
             _note(st, f"RANSOMWARE RISK: group policy linked to the domain by {r.get('subject_user')}")
 
 
-def _artifacts(client, host_id, entries):
+def _artifacts(details, entries):
     """Artifact ids on this host that match an entry the attacker wrote, by name AND type.
 
     The attacker reuses the name of a harmless entry: a Run key it wrote can share its name with
     a legitimate scheduled task, which must stay.
     """
-    details = client.host(host_id)
     return [(item["artifact_id"], entries[(kind, _norm(item.get("name")))])
             for kind in ("autoruns", "scheduled_tasks")
             for item in details.get(kind, [])
@@ -1371,10 +1376,12 @@ def _note(st, text):
 
 
 def _rollout(client, st, offered):
-    """Once encryption is really running, cut off every workstation it has not reached yet.
+    """Once encryption is really running, cut off every machine it has not reached yet.
 
-    It hits one host at a time, so each clean machine isolated early is one saved. Isolating
-    clean machines is expensive, so a prepared group policy alone is not enough: a host must be
+    It hits one host at a time, the domain controller first, then the servers, then the workstations,
+    so each clean machine isolated early is one saved. Servers go first: they are next in line and
+    count double. A practice run lost four servers because only workstations were isolated.
+    The domain controller itself stays online. Isolating clean machines is expensive, so a prepared group policy alone is not enough: a host must be
     encrypted, or a machine must be running a SYSVOL script on a day a group policy was changed.
     """
     hosts = client.hosts()
@@ -1387,9 +1394,11 @@ def _rollout(client, st, offered):
         why = "machines are running a script pushed by group policy"
     else:
         return []
-    actions = _pending([("isolate", {"host": h["id"]}, ONCE) for h in hosts
-                        if h.get("role") == "workstation"
-                        and not h.get("encrypted") and not h.get("isolated")], offered)
+    spare = [h for h in hosts if (h.get("role") == "workstation" or _is_server(h))
+             and not h.get("encrypted") and not h.get("isolated")]
+    spare.sort(key=lambda h: not _is_server(h))
+    st["cut"] |= {h["id"] for h in spare if _is_server(h)}      # lets refusal() accept them
+    actions = _pending([("isolate", {"host": h["id"]}, ONCE) for h in spare], offered)
     if not actions:
         return []
     return [{"type": "ransomware_rollout", "reasons": [why],
@@ -1421,8 +1430,8 @@ def _may_wait(st, host_id, host, suspects):
             or sum(h.confirmed for h in suspects.values()) != 1:
         return False
     # It wrote or started something again, clearly later than the break-in: cleaning did not hold
-    newest = max(list(host.entries.values()) + list(host.pids.values()), default=0)
-    if newest > st.setdefault(("mark", host_id), newest) + 60:
+    newest = max([*host.entries.values(), *host.pids.values()], default=0)
+    if newest > st.setdefault(("mark", host_id), newest) + REWRITE_AFTER:
         return False
     if host.entries and not st.get(("arts", host_id)):
         return False            # an autostart entry was written but cannot be found, so not removed
@@ -1448,9 +1457,31 @@ def _cut_off(st, host_id, host, suspects):
     return True
 
 
+def _inspect(client, st, suspects):
+    """Details of every confirmed host that changed since we last looked, all fetched at once.
+
+    One after another they delayed the first action by 0.3 s per lookup, two for each machine.
+    """
+    def fetch(host_id):
+        try:
+            return host_id, client.host(host_id)
+        except RangeError as e:         # act on what the logs say now, look again next round
+            print(f"  [detect] no details for {host_id}: {e}", flush=True)
+            return host_id, None
+
+    wanted = [host_id for host_id, h in suspects.items() if h.confirmed and (
+        (h.entries and st.get(("cleaned", host_id)) != h.entries)
+        or (h.payloads and st.get(("looked", host_id)) != (h.payloads, h.entries)))]
+    if not wanted:
+        return {}
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return {host_id: d for host_id, d in pool.map(fetch, wanted) if d is not None}
+
+
 def _urgent(client, st, suspects, offered):
     """Evict every confirmed host. Certain and time-critical, so act_now() runs these directly."""
     items = []
+    details = _inspect(client, st, suspects)
     for host_id, host in sorted(suspects.items()):
         info = st["hosts"].get(host_id, {})
         if not host.confirmed:
@@ -1458,8 +1489,8 @@ def _urgent(client, st, suspects, offered):
                 _note(st, f"suspicious, not confirmed: {host_id}: "
                           + "; ".join(reason for _, reason in host.signals.values()))
             continue
-        if host.entries and st.get(("cleaned", host_id)) != host.entries:
-            st[("arts", host_id)] = _artifacts(client, host_id, host.entries)
+        if host.entries and host_id in details:
+            st[("arts", host_id)] = _artifacts(details[host_id], host.entries)
             st[("cleaned", host_id)] = dict(host.entries)
         actions = []
         if _cut_off(st, host_id, host, suspects):
@@ -1467,16 +1498,16 @@ def _urgent(client, st, suspects, offered):
         actions += [("kill_process", {"host": host_id, "pid": int(pid)}, when)
                     for pid, when in sorted(host.pids.items()) if pid]
         if host.payloads:
-            looked = (set(host.payloads), dict(host.entries))       # look again if an entry is rewritten
-            if st.get(("looked", host_id)) != looked:
-                st[("procs", host_id)] = [p["pid"] for p in client.host(host_id).get("processes", [])
+            if host_id in details:
+                st[("procs", host_id)] = [p["pid"] for p in details[host_id].get("processes", [])
                                           if "pid" in p and str(p.get("path", "")).lower() in host.payloads]
-                st[("looked", host_id)] = looked
+                # look again if an entry is rewritten
+                st[("looked", host_id)] = (set(host.payloads), dict(host.entries))
             actions += [("kill_process", {"host": host_id, "pid": int(pid)}, ONCE)
-                        for pid in st[("procs", host_id)] if pid not in host.pids]
+                        for pid in st.get(("procs", host_id), []) if pid not in host.pids]
         if host.entries:
             actions += [("remove_persistence", {"host": host_id, "artifact_id": art}, when)
-                        for art, when in st[("arts", host_id)]]
+                        for art, when in st.get(("arts", host_id), [])]
         # Accounts the attacker has already used to get in here. Never on suspicion alone:
         # a premature privileged reset is penalised twice.
         # Server service accounts are left alone: the attacker used each one once and moved on, and
