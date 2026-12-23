@@ -10,9 +10,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-from agent import RecordingRangeClient, run_path
+from agent import RecordingRangeClient, gather_evidence, run_path
 from mock_server import DEMO, SAMPLE, running_server
-from starter_kit.client import RangeClient
+from starter_kit.client import RangeClient, RangeError
 
 ROOT = Path(__file__).resolve().parent
 TEMPLATE = DEMO / "report_template.html"
@@ -23,6 +23,17 @@ LABELS = {
     "service": ("Possible service persistence", "Check the service path, account and approved changes."),
     "encryption": ("Possible mass encryption", "Inspect the affected files and compare with normal backup jobs."),
 }
+
+
+def capture_snapshot(api, record_dir=None):
+    """Use only the submission's read path. All decisions run later on loopback."""
+    base = api.strip().rstrip("/").removesuffix("/map")
+    if not base:
+        raise ValueError("provide the range API URL")
+    client = RecordingRangeClient(base, dry_run=True, record_dir=record_dir)
+    gather_evidence(client)
+    client.finish_snapshot()
+    return client.directory
 
 
 def run_demo(logs=SAMPLE, skeleton=False, record_dir=None):
@@ -75,6 +86,7 @@ def run_demo(logs=SAMPLE, skeleton=False, record_dir=None):
                     key = (item["host"], finding["rule"], tuple(finding["event_refs"]))
                     findings[key] = dict(finding, host=item["host"], title=title, check=check)
         return {"demo": True, "input": logs.name, "agent": entry[-1], "recording": str(directory),
+                "scope": mock.scope,
                 "events": mock.live, "alerts": sorted(findings.values(), key=lambda a: a["timestamp"]),
                 "evidence": mock.decisions, "actions": mock.actions, "usage": mock.usage, "requests": mock.requests,
                 "stdout": run.stdout}
@@ -92,6 +104,8 @@ def main():
     inputs = parser.add_mutually_exclusive_group()
     inputs.add_argument("--logs", type=Path, default=SAMPLE, help="range-format JSONL for the mock")
     inputs.add_argument("--replay", type=Path, help="rerun an archived directory using only local services")
+    inputs.add_argument("--snapshot-api", metavar="URL",
+                        help="read one detector window from a practice range, save it and replay locally")
     parser.add_argument("--record-dir", type=Path, help="new output directory (default runs/<UTC time>)")
     parser.add_argument("--skeleton", action="store_true", help="run this checkout’s starter_kit.skeleton_agent for comparison")
     parser.add_argument("--json", action="store_true", help="emit the full run including HTTP trace")
@@ -100,7 +114,13 @@ def main():
     try:
         if args.replay and not args.replay.is_dir():
             parser.error("--replay needs a saved run directory")
-        result = run_demo(args.replay or args.logs, args.skeleton, args.record_dir)
+        if args.snapshot_api is not None:
+            if args.skeleton:
+                parser.error("--snapshot-api uses the submission's detector, omit --skeleton")
+            snapshot = capture_snapshot(args.snapshot_api, args.record_dir)
+            result = run_demo(snapshot)
+        else:
+            result = run_demo(args.replay or args.logs, args.skeleton, args.record_dir)
         if args.html:
             output = args.html.resolve()
             if output in (args.logs.resolve(), TEMPLATE.resolve(), SAMPLE.resolve(), ROOT / "agent.py") or (
@@ -111,6 +131,8 @@ def main():
         if args.json:
             print(json.dumps(result, indent=2, allow_nan=False))
         else:
+            if result["scope"] == "snapshot":
+                print("Read-only range snapshot | One detector poll, limited history")
             print(f"Local replay of {result['agent']} | Scripted model and scores")
             print(result["stdout"], end="")
             print(f"{len(result['events'])} incident events | {len(result['alerts'])} findings "
@@ -120,7 +142,7 @@ def main():
             print(f"Rerun  uv run --no-project python demo_bot.py --replay {shlex.quote(recording)}")
             if args.html:
                 print(f"Open {args.html.resolve().as_uri()}")
-    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
+    except (OSError, ValueError, RuntimeError, RangeError, subprocess.TimeoutExpired) as exc:
         parser.error(str(exc))
 
 

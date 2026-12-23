@@ -21,10 +21,14 @@ class ClientTests(unittest.TestCase):
             c = RangeClient(mock.url, token="demo")
             stats = c.stats()
             self.assertEqual(len(stats["by_day"]), 8)
+            self.assertEqual(stats["total"], len(mock.events))
+            self.assertEqual(set(stats["by_source"]), {"sysmon", "security", "zeek"})
             self.assertEqual(sum(stats["by_source"].values()), len(mock.events))
             for source in LOG_KINDS:
                 count = c.logs(source, count_only=True)["count"]
-                self.assertEqual(count, stats["by_source"].get(source, 0))
+                self.assertEqual(count, agent.source_counts(stats).get(source, 0))
+            self.assertEqual(c.logs("network", limit=1)["results"][0]["source"], "zeek")
+            self.assertEqual(c.logs("eventlog", limit=1)["results"][0]["source"], "security")
             first = c.logs("sysmon", limit=3)
             self.assertEqual(first["next_offset"], 3)
             second = c.logs("sysmon", limit=3, offset=first["next_offset"])
@@ -155,6 +159,33 @@ class RecordingTests(unittest.TestCase):
         for key in ("events", "alerts", "evidence", "actions", "usage", "stdout"):
             self.assertEqual(first[key], replay[key], key)
         self.assertEqual(before, {p.name: p.read_bytes() for p in self.output.iterdir()})
+
+    def test_single_read_only_snapshot_and_offline_replay(self):
+        with running_server() as server:
+            # Only the local test server needs a token for reads.
+            client = agent.RecordingRangeClient(server.url, token="demo", dry_run=True,
+                                                record_dir=self.output)
+            with patch.object(demo_bot, "RecordingRangeClient", return_value=client) as create:
+                directory = demo_bot.capture_snapshot(server.url + "/map/", self.output)
+                create.assert_called_once_with(server.url, dry_run=True, record_dir=self.output)
+            self.assertTrue(all(method == "GET" for method, _, _ in server.requests))
+            self.assertEqual(sum(path == "/logs/stats" for _, path, _ in server.requests), 1)
+            self.assertCountEqual(load_events(directory / "telemetry.jsonl"), server.live)
+        manifest = json.loads((directory / "manifest.json").read_text())
+        self.assertEqual(manifest["scope"], "snapshot")
+        self.assertEqual(manifest["rounds"], 1)
+        replay = demo_bot.run_demo(directory)
+        self.assertEqual(replay["scope"], "snapshot")
+        self.assertEqual(len(replay["alerts"]), 5)
+        self.assertEqual(replay["stdout"].count("round "), 1)
+
+    def test_supported_source_names_only(self):
+        stats = {"by_source": {"zeek": 8, "security": 3, "weblog": 4, "dnssrv": 5,
+                               "sysmon": 10, "cpu": 6, "other": 50}}
+        self.assertEqual(agent.source_counts(stats),
+                         {"network": 8, "eventlog": 3, "weblogs": 4, "dnsserver": 5, "sysmon": 10})
+        stats["by_source"]["network"] = 9
+        self.assertEqual(agent.source_counts(stats)["network"], 9)
 
     def test_all_sources_paging_overlapping_queries_and_private_files(self):
         with running_server() as server:

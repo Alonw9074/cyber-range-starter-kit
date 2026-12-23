@@ -44,6 +44,42 @@ uv run --no-project python demo_bot.py --json > /tmp/range-run.json
 uv run --no-project python -m unittest -v
 ```
 
+### Try one read-only poll on a practice range
+
+Set `RANGE_API` to the origin of your team's map. For example, if the page ends in
+`/map`, leave that part off. Run these commands from the repository root.
+
+```bash
+export RANGE_API='https://your-range-host'
+uv run --no-project python demo_bot.py --snapshot-api "$RANGE_API" --html demo-report.html
+```
+
+`--snapshot-api` also accepts the full map URL. It uses the same `gather_evidence` and
+`RangeClient` as the submission. It requires a practice range that allows reads without
+credentials. It makes GET requests only, saves every returned event under `runs/`, then
+runs the submitted bot for one round against the local mock. It sends no credentials,
+model calls or actions to the range. Log queries can still affect query efficiency.
+
+This snapshot covers up to 200 latest rows per source for `sysmon`, `eventlog` and
+`network` on the latest simulation day. The manifest records `scope: snapshot`. Open
+`demo-report.html` to inspect the events, even if there are no alerts. The printed
+`--replay` command repeats the same poll offline. Keep the report and capture private.
+
+### Run the live defender
+
+For the live agent, export `TOKEN` (range driver token), `ANTHROPIC_BASE_URL` (model
+gateway) and `ANTHROPIC_API_KEY` (team model key) from your organizer's team card.
+Leave `RANGE_API` set to the origin above. With those environment variables set, run
+
+```bash
+uv run --no-project python agent.py --iterations 1
+```
+
+This polls once. Omit `--iterations 1` for continuous defense. The agent does not
+start or reset the simulation. On new findings it can spend the team's model budget
+and take defender actions on the range. It downloads the full supported log history
+at exit by default, even for one round. Wait for `[recording] Saved` before resetting.
+
 ### Save and rerun the range logs
 
 Both `agent.py` and the demo record by default. Each prints a fresh directory under
@@ -83,6 +119,9 @@ The [synthetic fixture](demo/telemetry.jsonl) uses only `sysmon` (1, 3, 11), `ev
 (4624, 7045) and `network` (DNS). The client defines the supported sources and filters.
 [The earlier repository agent](https://github.com/hackathon-tlv/cyber-range-starter-kit/blob/dd88a4a/starter_kit/team_agent.py)
 shows the `results`, `next_offset`, `_id`, `timestamp` and source-specific field conventions.
+The mock mirrors the practice API's source labels in stats and returned rows. The client
+maps `security`, `zeek`, `dnssrv` and `weblog` to the documented `eventlog`, `network`,
+`dnsserver` and `weblogs` endpoints respectively. It ignores unrelated sources.
 The public kit does not include a complete live schema. CPU and disk counters are outside this
 demo. The file alert relies on Sysmon evidence and cannot prove encryption.
 

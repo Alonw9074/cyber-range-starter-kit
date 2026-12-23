@@ -20,6 +20,20 @@ from starter_kit.client import RangeClient, RangeError
 from starter_kit.client import LOG_KINDS
 
 
+# Some practice ranges label rows and stats differently from the RangeClient
+# endpoints. Only the documented endpoint names are used for queries and replay.
+SOURCE_NAMES = {"security": "eventlog", "zeek": "network", "weblog": "weblogs", "dnssrv": "dnsserver"}
+
+
+def source_counts(stats):
+    raw = stats["by_source"]
+    counts = {kind: raw[kind] for kind in LOG_KINDS if kind in raw}
+    for name, kind in SOURCE_NAMES.items():
+        if name in raw:
+            counts.setdefault(kind, raw[name])
+    return counts
+
+
 def run_path():
     return pathlib.Path("runs") / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
 
@@ -64,7 +78,8 @@ class RecordingRangeClient(RangeClient):
                 return
             with self.events_file.open("a", encoding="utf-8") as out:
                 for row in rows:
-                    kind = source or row.get("source")
+                    name = row.get("source")
+                    kind = source or SOURCE_NAMES.get(name, name)
                     if kind not in LOG_KINDS or row["_id"] in self.seen:
                         continue
                     out.write(json.dumps(dict(row, source=kind), allow_nan=False) + "\n")
@@ -89,7 +104,7 @@ class RecordingRangeClient(RangeClient):
     def stats(self, **filters):
         result = super().stats(**filters)
         if not filters:
-            self.round_data = {"counts": result["by_source"], "details": {}}
+            self.round_data = {"counts": source_counts(result), "details": {}}
         return result
 
     def hosts(self):
@@ -110,11 +125,24 @@ class RecordingRangeClient(RangeClient):
 
     def score(self):
         score = super().score()
+        self._save_round()
+        return score
+
+    def _save_round(self):
         if self.round_data is not None and not self.failed:
             self._write("rounds.jsonl", self.round_data, append=True)
             self.rounds += 1
             self.round_data = None
-        return score
+
+    def finish_snapshot(self):
+        """Keep exactly one detector poll for offline use, without a history download."""
+        if self.round_data is None or self.rounds:
+            raise ValueError("expected a single detector poll")
+        if self.inventory is None:
+            self.hosts()
+        self.round_data["counts"] = dict(self.counts)
+        self._save_round()
+        self._finish("snapshot")
 
     def finish_recording(self):
         """Backfill all sources, including baseline days outside the detector's window."""
@@ -122,7 +150,7 @@ class RecordingRangeClient(RangeClient):
             self.hosts()
         if self.failed:
             raise ValueError("could not write recording")
-        totals = super().stats()["by_source"]
+        totals = source_counts(super().stats())
         for source in LOG_KINDS:
             total = totals.get(source, 0)
             offset = 0
@@ -135,8 +163,14 @@ class RecordingRangeClient(RangeClient):
                 offset = next_offset
             if self.failed or self.counts[source] != total:
                 raise ValueError(f"incomplete {source} archive ({self.counts[source]}/{total})")
+        self._finish("history")
+
+    def _finish(self, scope):
+        if self.failed:
+            raise ValueError("could not write recording")
         # Presence of this file distinguishes completed captures from interrupted writes.
-        self._write("manifest.tmp", {"version": 1, "counts": dict(self.counts), "rounds": self.rounds})
+        self._write("manifest.tmp", {"version": 1, "scope": scope, "rounds": self.rounds,
+                                     "counts": {k: self.counts[k] for k in LOG_KINDS}})
         if self.failed:
             raise ValueError("could not write manifest")
         (self.directory / "manifest.tmp").replace(self.directory / "manifest.json")
@@ -231,8 +265,9 @@ def gather_evidence(client):
     names = {name.casefold(): h["id"] for h in hosts for name in (h["id"], h["hostname"])}
     addresses = {h["ip"]: h["id"] for h in hosts if h.get("ip")}
     rows = {}
+    counts = source_counts(stats)
     for source in ("sysmon", "eventlog", "network"):
-        if not stats["by_source"].get(source):
+        if not counts.get(source):
             continue
         page = client.logs_latest(source, 200, since=since)
         for record in page.get("results", page.get("logs", [])):

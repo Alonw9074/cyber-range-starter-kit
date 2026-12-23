@@ -14,6 +14,8 @@ from starter_kit.client import LOG_KINDS
 
 DEMO = Path(__file__).resolve().parent / "demo"
 SAMPLE = DEMO / "telemetry.jsonl"
+# The API returns these labels in stats and result rows. Requests still use LOG_KINDS.
+SOURCE_LABELS = {"eventlog": "security", "network": "zeek", "weblogs": "weblog", "dnsserver": "dnssrv"}
 
 
 def instant(value):
@@ -62,10 +64,12 @@ def select(rows, query):
 
 
 def counts(rows, field):
+    if field == "source":
+        return Counter(SOURCE_LABELS.get(r["source"], r["source"]) for r in rows)
     if field in ("day", "hour"):
         length = 10 if field == "day" else 13
         return Counter(r["timestamp"][:length] for r in rows)
-    if field not in ("host", "source", "event_id", "channel"):
+    if field not in ("host", "event_id", "channel"):
         raise ValueError("unsupported group_by")
     return Counter(str(r.get(field, "")) for r in rows)
 
@@ -79,7 +83,8 @@ def page(rows, query):
     if offset < 0 or limit < 1:
         raise ValueError("invalid offset or limit")
     end = offset + limit
-    return {"count": len(rows), "results": rows[offset:end],
+    results = [dict(r, source=SOURCE_LABELS.get(r["source"], r["source"])) for r in rows[offset:end]]
+    return {"count": len(rows), "returned": len(results), "offset": offset, "results": results,
             "next_offset": end if end < len(rows) else None}
 
 
@@ -90,10 +95,12 @@ class MockRange(HTTPServer):
         directory = logs if logs.is_dir() else DEMO
         self.hosts = json.loads((directory / "hosts.json").read_text(encoding="utf-8"))
         self.frames = []
+        self.scope = "fixture"
         if logs.is_dir():
             if not (logs / "manifest.json").exists():
                 raise ValueError("incomplete capture, missing manifest.json")
             manifest = json.loads((logs / "manifest.json").read_text(encoding="utf-8"))
+            self.scope = manifest.get("scope", "history")
             self.events = load_events(logs / "telemetry.jsonl")
             actual = Counter(r["source"] for r in self.events)
             if manifest.get("version") != 1 or any(actual[k] != manifest.get("counts", {}).get(k)
@@ -182,7 +189,8 @@ class MockRange(HTTPServer):
             return 200, {"outcome": "done", "score_v2": 70, "mock": True}
         if path == "/logs/stats":
             rows = select(self.visible(), query)
-            return 200, {"by_"+k: counts(rows, k) for k in ("source", "host", "day")}
+            stats = {"by_"+k: counts(rows, k) for k in ("source", "host", "day")}
+            return 200, dict(stats, total=len(rows))
         if path.startswith("/logs/host/"):
             host = unquote(path[len("/logs/host/"):])
             rows = select(self.visible(), dict(query, host=host))
