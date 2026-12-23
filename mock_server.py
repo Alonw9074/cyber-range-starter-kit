@@ -75,10 +75,10 @@ def counts(rows, field):
 
 
 def page(rows, query):
-    if query.get("count_only", "").lower() in ("1", "true"):
-        return {"count": len(rows)}
     if query.get("group_by"):
         return {"count": len(rows), "groups": counts(rows, query["group_by"])}
+    if query.get("count_only", "").lower() in ("1", "true"):
+        return {"count": len(rows)}
     offset, limit = int(query.get("offset", 0)), int(query.get("limit", 200))
     if offset < 0 or limit < 1:
         raise ValueError("invalid offset or limit")
@@ -91,11 +91,14 @@ def page(rows, query):
 class MockRange(HTTPServer):
     """A read-only log replay. The scorecard poll advances the clock once per agent round."""
 
+    request_queue_size = 32
+
     def __init__(self, port=0, logs=SAMPLE):
         directory = logs if logs.is_dir() else DEMO
         self.hosts = json.loads((directory / "hosts.json").read_text(encoding="utf-8"))
         self.frames = []
         self.scope = "fixture"
+        self.windows = {}
         if logs.is_dir():
             if not (logs / "manifest.json").exists():
                 raise ValueError("incomplete capture, missing manifest.json")
@@ -115,6 +118,19 @@ class MockRange(HTTPServer):
                         self.frames.append(frame)
             if manifest.get("rounds") != len(self.frames):
                 raise ValueError("incomplete capture, missing round data")
+            windows = logs / "windows.jsonl"
+            if windows.exists():
+                by_id = {row["_id"]: row for row in self.events}
+                for line in windows.read_text(encoding="utf-8").splitlines():
+                    w = json.loads(line)
+                    key = (w["round"], w["kind"], w["since"])
+                    try:
+                        rows = [by_id[event_id] for event_id in w["ids"]]
+                    except KeyError as exc:
+                        raise ValueError("window references a missing event") from exc
+                    if any(r["source"] != w["kind"] for r in rows):
+                        raise ValueError("window source differs from event")
+                    self.windows[key] = rows
         else:
             self.events = load_events(logs)
         self.rounds = len(self.frames) or 4
@@ -129,13 +145,17 @@ class MockRange(HTTPServer):
 
     def reset(self):
         self.round = 1
+        self._visible_round = None
         self.actions = []
         self.decisions = []
+        self.confirmed = {}
         self.usage = []
         self.finished = False
 
     def visible(self):
         if self.frames:
+            if self._visible_round == self.round:
+                return self._visible_rows
             available = self.frames[self.round - 1]["counts"]
             seen = defaultdict(int)
             visible = []
@@ -144,6 +164,7 @@ class MockRange(HTTPServer):
                 seen[source] += 1
                 if seen[source] <= available.get(source, 0):
                     visible.append(row)
+            self._visible_round, self._visible_rows = self.round, visible
             return visible
         if self.round == self.rounds or not self.live:
             return self.events
@@ -196,6 +217,12 @@ class MockRange(HTTPServer):
             rows = select(self.visible(), dict(query, host=host))
             return 200, page(rows[::-1], query)
         if path.startswith("/logs/") and path[6:] in LOG_KINDS:
+            window = self.windows.get((self.round, path[6:], query.get("since")))
+            if window is not None and set(query) <= {"since", "offset", "limit", "count_only"}:
+                # Reproduce the submitted detector's latest-200 query even when
+                # the range appended events after the initial stats request.
+                if query.get("limit") == "200" and "offset" in query:
+                    return 200, page(window, dict(query, offset=0))
             rows = select(self.visible(), dict(query, source=path[6:]))
             return 200, page(rows, query)
         return 404, {"error": "unsupported endpoint"}
@@ -205,11 +232,26 @@ class MockRange(HTTPServer):
         messages = body["messages"]
         blocks = []
         if len(messages) == 1:
-            evidence = json.loads(messages[0]["content"].split("\n", 1)[1])
+            # A cache decision contains NEW and/or KNOWN BAD lists.
+            evidence = []
+            for section in messages[0]["content"].split("\n\n"):
+                label, payload = section.split("\n", 1)
+                batch = json.loads(payload)
+                evidence.extend(batch)
+                if label.startswith("NEW"):
+                    for item in batch:
+                        high = any(f["severity"] in ("high", "critical") for f in item.get("findings", []))
+                        blocks.append({"type": "tool_use", "id": "judge-" + item["id"],
+                                       "name": "record_verdict",
+                                       "input": {"evidence_id": item["id"], "confidence": 0.9,
+                                                 "label": "malicious" if high else "suspicious",
+                                                 "rationale": "Scripted replay verdict"}})
             self.decisions.append(evidence)
             confirmed = [item for item in evidence if any(
                 f["severity"] in ("high", "critical") for f in item.get("findings", []))]
             if confirmed:
+                self.confirmed.update((i["host"], i) for i in confirmed)
+                confirmed = list(self.confirmed.values())
                 iocs = sorted({ioc for item in confirmed for ioc in item["iocs"]})
                 users = sorted({user for item in confirmed for user in item["accounts"]})
                 report = {"compromised_hosts": sorted(item["host"] for item in confirmed),
@@ -238,7 +280,9 @@ class MockRange(HTTPServer):
         if path == "/sim/ai_spend":
             self.usage.append(body)
             return 200, {"ok": True}
-        if path in ("/declare", "/actions/sinkhole", "/actions/remove_persistence"):
+        if path in ("/declare", "/actions/sinkhole", "/actions/remove_persistence",
+                    "/actions/isolate", "/actions/unisolate", "/actions/kill_process",
+                    "/actions/block_ioc", "/actions/reset_credentials", "/actions/disable_account"):
             self.actions.append((path, body))
             return 200, {"ok": True, "mock": True}
         return 404, {"error": "unsupported endpoint"}

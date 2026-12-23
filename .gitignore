@@ -1,3 +1,8 @@
 __pycache__/
 /demo-report.html
 /runs/
+*.pyc
+.env
+/run_env
+judgment_cache.db*
+/dist/

@@ -1,0 +1,424 @@
+# Attacker steps extracted from 23 recorded runs: record _id, log time, host, step. Long commands are cut off.
+
+## A1 (1307 log records that day)
+   481789 11-12T00:00:00 WKS00 START OUTLOOK.EXE -> C:\Windows\System32\odbcconf.exe | odbcconf.exe /a {REGSVR C:\ProgramData\Microsoft\Windows\WER\Temp\svcexec69.rsp} | CORP\jsmith
+   481792 11-12T00:00:00 WKS00 RUNKEY \NetOps\Helpdesk-Rolling-Update = C:\ProgramData\Adobe\ARM\AdobeUpdateService.exe CORP\jsmith
+   481795 11-12T01:02:33 WKS00 HTTP storage.googleapis.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   481809 11-12T02:48:13 WKS00 RUNKEY \NetOps\Helpdesk-Rolling-Update = C:\ProgramData\Zoom\Update\ZoomUpdaterCore.exe CORP\jsmith
+   481810 11-12T02:48:13 WKS00 TASK \NetOps\Helpdesk-Rolling-Update C:\Program Files\Lenovo\SystemUpdate\Tvsu.exe CORP\jsmith
+   481811 11-12T02:48:13 WKS00 LSASS WerFault.exe 0x1438
+   481917 11-12T05:29:34 WKS04 START WmiPrvSE.exe -> C:\ProgramData\Zoom\Update\ZoomUpdaterCore.exe | ZoomUpdaterCore.exe -svc | CORP\mkumar
+   481919 11-12T05:29:34 WKS04 RUNKEY \NetOps\Helpdesk-Rolling-Update = C:\ProgramData\Zoom\Update\ZoomUpdaterCore.exe CORP\mkumar
+   481921 11-12T05:29:34 WKS04 C2 via svchost 20.190.159.0 443
+   481935 11-12T07:16:49 WKS04 HTTP storage.googleapis.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   481937 11-12T07:16:49 WKS04 RUNKEY \NetOps\Helpdesk-Rolling-Update = C:\ProgramData\Slack\Update\SlackUpdaterCore.exe CORP\mkumar
+   481938 11-12T07:16:49 WKS04 TASK \NetOps\Helpdesk-Rolling-Update C:\Program Files\Lenovo\SystemUpdate\Tvsu.exe CORP\mkumar
+   481939 11-12T07:16:49 WKS04 LSASS WerFault.exe 0x1438
+   482019 11-12T09:03:30 SRV-FILE START WmiPrvSE.exe -> C:\ProgramData\Slack\Update\SlackUpdaterCore.exe | SlackUpdaterCore.exe -svc | CORP\svc_srvadmin
+   482021 11-12T09:03:30 SRV-FILE RUNKEY \NetOps\Helpdesk-Rolling-Update = C:\ProgramData\Slack\Update\SlackUpdaterCore.exe CORP\svc_srvadmin
+   482095 11-12T10:23:19 SRV-FILE HTTP storage.googleapis.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   482097 11-12T10:23:19 SRV-FILE RUNKEY \NetOps\Helpdesk-Rolling-Update = C:\ProgramData\Microsoft\EdgeUpdate\MicrosoftEdgeUpdateCore.exe CORP\svc_srvadmin
+   482098 11-12T10:23:19 SRV-FILE TASK \NetOps\Helpdesk-Rolling-Update C:\Program Files\Lenovo\SystemUpdate\Tvsu.exe CORP\svc_srvadmin
+   482099 11-12T10:23:19 SRV-FILE LSASS WerFault.exe 0x1438
+   482212 11-12T12:45:08 DC01 START WmiPrvSE.exe -> C:\ProgramData\Microsoft\EdgeUpdate\MicrosoftEdgeUpdateCore.exe | MicrosoftEdgeUpdateCore.exe -svc | CORP\Administrator
+   482214 11-12T12:45:08 DC01 RUNKEY \NetOps\Helpdesk-Rolling-Update = C:\ProgramData\Microsoft\EdgeUpdate\MicrosoftEdgeUpdateCore.exe CORP\Administrator
+   482217 11-12T14:11:22 DC01 HTTP storage.googleapis.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   482219 11-12T14:11:22 DC01 RUNKEY \NetOps\Helpdesk-Rolling-Update = C:\ProgramData\Microsoft\Windows Defender\Platform\UpdateCore.exe CORP\Administrator
+   482220 11-12T14:11:22 DC01 TASK \NetOps\Helpdesk-Rolling-Update C:\Program Files\Lenovo\SystemUpdate\Tvsu.exe CORP\Administrator
+   482221 11-12T14:11:22 DC01 4720 CORP\svc_update by CORP\Administrator
+   482222 11-12T14:11:22 DC01 4732 CORP\svc_update by CORP\Administrator
+   482316 11-12T16:44:45 DC01 ENCRYPT
+   sweeps {'WKS00': 93, 'enc': 1}
+
+## A2 (1881 log records that day)
+   481993 11-12T00:00:00 WKS13 START EXCEL.EXE -> C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe | powershell -NoLogo -NoProfile -Command "Start-Process -FilePath 'C:\ProgramData\Microsoft\EdgeUpdate\MicrosoftEdgeUpdate
+   481996 11-12T00:00:00 WKS13 RUNKEY \IT\AcmeDiagnosticsIndexing = C:\ProgramData\Microsoft\EdgeUpdate\MicrosoftEdgeUpdate.exe CORP\jsmith
+   481999 11-12T02:05:24 WKS13 HTTP storage.googleapis.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   482001 11-12T02:05:24 WKS13 RUNKEY \IT\AcmeDiagnosticsIndexing = C:\ProgramData\Acme\Diagnostics\AcmeDiagnosticsIndexing.exe CORP\jsmith
+   482002 11-12T02:05:24 WKS13 TASK \IT\AcmeDiagnosticsIndexing C:\Program Files (x86)\Mozilla Maintenance Service\maintenanceservice.exe CORP\jsmith
+   482053 11-12T02:50:26 WKS13 LSASS WerFault.exe 0x1438
+   482159 11-12T05:52:46 WKS12 START WmiPrvSE.exe -> C:\ProgramData\Acme\Diagnostics\AcmeDiagnosticsIndexing.exe | AcmeDiagnosticsIndexing.exe -svc | CORP\asmith3
+   482161 11-12T05:52:46 WKS12 RUNKEY \IT\AcmeDiagnosticsIndexing = C:\ProgramData\Acme\Diagnostics\AcmeDiagnosticsIndexing.exe CORP\asmith3
+   482163 11-12T05:52:46 WKS12 C2 via svchost 140.82.112.3 443
+   482177 11-12T06:52:23 WKS12 HTTP storage.googleapis.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   482179 11-12T06:52:23 WKS12 RUNKEY \IT\AcmeDiagnosticsIndexing = C:\ProgramData\Zoom\Bin\ZoomUpdate.exe CORP\asmith3
+   482180 11-12T06:52:23 WKS12 TASK \IT\AcmeDiagnosticsIndexing C:\Program Files (x86)\Mozilla Maintenance Service\maintenanceservice.exe CORP\asmith3
+   482189 11-12T07:30:01 WKS12 LSASS WerFault.exe 0x1438
+   482333 11-12T10:54:55 SRV-FILE START WmiPrvSE.exe -> C:\ProgramData\Zoom\Bin\ZoomUpdate.exe | ZoomUpdate.exe -svc | CORP\svc_helpdesk
+   482335 11-12T10:54:55 SRV-FILE RUNKEY \IT\AcmeDiagnosticsIndexing = C:\ProgramData\Zoom\Bin\ZoomUpdate.exe CORP\svc_helpdesk
+   482338 11-12T12:31:12 SRV-FILE HTTP storage.googleapis.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   482340 11-12T12:31:12 SRV-FILE RUNKEY \IT\AcmeDiagnosticsIndexing = C:\ProgramData\Microsoft\Windows Defender\Platform\UpdateService.exe CORP\svc_helpdesk
+   482341 11-12T12:31:12 SRV-FILE TASK \IT\AcmeDiagnosticsIndexing C:\Program Files (x86)\Mozilla Maintenance Service\maintenanceservice.exe CORP\svc_helpdesk
+   482354 11-12T13:42:32 SRV-FILE LSASS WerFault.exe 0x1438
+   482430 11-12T16:59:34 DC01 START WmiPrvSE.exe -> C:\ProgramData\Microsoft\Windows Defender\Platform\UpdateService.exe | UpdateService.exe -svc | CORP\Administrator
+   482432 11-12T16:59:34 DC01 RUNKEY \IT\AcmeDiagnosticsIndexing = C:\ProgramData\Microsoft\Windows Defender\Platform\UpdateService.exe CORP\Administrator
+   482435 11-12T17:34:46 DC01 HTTP storage.googleapis.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   482437 11-12T17:34:46 DC01 RUNKEY \IT\AcmeDiagnosticsIndexing = C:\ProgramData\Microsoft\AD Health\adhealth.exe CORP\Administrator
+   482438 11-12T17:34:46 DC01 TASK \IT\AcmeDiagnosticsIndexing C:\Program Files (x86)\Mozilla Maintenance Service\maintenanceservice.exe CORP\Administrator
+   482451 11-12T19:10:21 DC01 4720 CORP\svc_update by CORP\Administrator
+   482452 11-12T19:10:21 DC01 4732 CORP\svc_update by CORP\Administrator
+   482526 11-12T21:51:50 DC01 ENCRYPT
+   sweeps {'WKS13': 62, 'enc': 1}
+
+## A3 (2565 log records that day)
+   482251 11-12T00:00:00 WKS05 START WINWORD.EXE -> C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe | powershell -NoLogo -NoProfile -Command "Get-ADGroupMember 'Domain Admins' | ForEach-Object { Get-ADUser $_ -Properties
+   482254 11-12T00:00:00 WKS05 RUNKEY \Microsoft\ITSMDailyUpdate = C:\ProgramData\Microsoft\EdgeUpdate\MicrosoftEdgeUpdateService.exe CORP\jsmith
+   482257 11-12T01:53:39 WKS05 HTTP storage.googleapis.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   482265 11-12T02:30:44 WKS05 TASK \Microsoft\ITSMDailyUpdate C:\Program Files\NVIDIA Corporation\Update\daemonu.exe CORP\jsmith
+   482266 11-12T02:30:44 WKS05 LSASS WerFault.exe 0x1438
+   482408 11-12T04:56:57 WKS12 START WmiPrvSE.exe -> C:\ProgramData\Microsoft\ITSM\ITSMDailyUpdate.exe | ITSMDailyUpdate.exe -svc | CORP\rlopez3
+   482410 11-12T04:56:57 WKS12 RUNKEY \Microsoft\ITSMDailyUpdate = C:\ProgramData\Microsoft\ITSM\ITSMDailyUpdate.exe CORP\rlopez3
+   482412 11-12T04:56:57 WKS12 C2 via svchost 104.16.85.20 443
+   482426 11-12T05:54:26 WKS12 HTTP storage.googleapis.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   482428 11-12T05:54:26 WKS12 TASK \Microsoft\ITSMDailyUpdate C:\Program Files\NVIDIA Corporation\Update\daemonu.exe CORP\rlopez3
+   482429 11-12T05:54:26 WKS12 LSASS WerFault.exe 0x1438
+   482509 11-12T09:07:56 WKS13 START WmiPrvSE.exe -> C:\ProgramData\Microsoft\ITSM\ITSMDailyUpdate.exe | ITSMDailyUpdate.exe -svc | CORP\kpatel
+   482511 11-12T09:07:56 WKS13 RUNKEY \Microsoft\ITSMDailyUpdate = C:\ProgramData\Microsoft\ITSM\ITSMDailyUpdate.exe CORP\kpatel
+   482579 11-12T10:07:23 WKS13 HTTP storage.googleapis.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   482581 11-12T10:07:23 WKS13 TASK \Microsoft\ITSMDailyUpdate C:\Program Files\NVIDIA Corporation\Update\daemonu.exe CORP\kpatel
+   482582 11-12T10:07:23 WKS13 LSASS WerFault.exe 0x1438
+   482662 11-12T13:09:33 SRV-FILE START WmiPrvSE.exe -> C:\ProgramData\Microsoft\ITSM\ITSMDailyUpdate.exe | ITSMDailyUpdate.exe -svc | CORP\svc_srvadmin
+   482664 11-12T13:09:33 SRV-FILE RUNKEY \Microsoft\ITSMDailyUpdate = C:\ProgramData\Microsoft\ITSM\ITSMDailyUpdate.exe CORP\svc_srvadmin
+   482667 11-12T14:26:37 SRV-FILE HTTP storage.googleapis.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   482669 11-12T14:26:37 SRV-FILE RUNKEY \Microsoft\ITSMDailyUpdate = C:\Program Files\ITSMAgent\ITSMAgentSvc.exe CORP\svc_srvadmin
+   482670 11-12T14:26:37 SRV-FILE TASK \Microsoft\ITSMDailyUpdate C:\Program Files\NVIDIA Corporation\Update\daemonu.exe CORP\svc_srvadmin
+   482671 11-12T14:26:37 SRV-FILE LSASS WerFault.exe 0x1438
+   482824 11-12T18:27:28 DC01 START WmiPrvSE.exe -> C:\Program Files\ITSMAgent\ITSMAgentSvc.exe | ITSMAgentSvc.exe -svc | CORP\Administrator
+   482826 11-12T18:27:28 DC01 RUNKEY \Microsoft\ITSMDailyUpdate = C:\Program Files\ITSMAgent\ITSMAgentSvc.exe CORP\Administrator
+   482829 11-12T19:22:33 DC01 HTTP storage.googleapis.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   482831 11-12T19:22:33 DC01 RUNKEY \Microsoft\ITSMDailyUpdate = C:\Program Files\Windows Defender\HealthMonitor\DefenderHealthMon.exe CORP\Administrator
+   482832 11-12T19:22:33 DC01 TASK \Microsoft\ITSMDailyUpdate C:\Program Files\NVIDIA Corporation\Update\daemonu.exe CORP\Administrator
+   482833 11-12T19:22:33 DC01 4720 CORP\svc_update by CORP\Administrator
+   482834 11-12T19:22:33 DC01 4732 CORP\svc_update by CORP\Administrator
+   482916 11-12T21:41:21 DC01 ENCRYPT
+   sweeps {'WKS05': 124, 'enc': 1}
+
+## A4 (2632 log records that day)
+   482246 11-12T00:00:00 WKS15 START WINWORD.EXE -> C:\Windows\Microsoft.NET\Framework64\v4.0.30319\installutil.exe | C:\Windows\Microsoft.NET\Framework64\v4.0.30319\installutil.exe /logfile= /LogToConsole=false C:\Users\jsmith\Ap
+   482249 11-12T00:00:00 WKS15 RUNKEY \IT\RollingCompliancePlatform = C:\ProgramData\Microsoft\EdgeUpdate\MicrosoftEdgeUpdater.exe CORP\jsmith
+   482252 11-12T02:48:18 WKS15 HTTP cdn.jsdelivr.net/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   482254 11-12T02:48:18 WKS15 RUNKEY \IT\RollingCompliancePlatform = C:\ProgramData\Microsoft\EdgeUpdate\MicrosoftEdgeUpdater.exe CORP\jsmith
+   482255 11-12T02:48:18 WKS15 TASK \IT\RollingCompliancePlatform C:\Program Files (x86)\Adobe\ARM\1.0\AdobeARMHelper.exe CORP\jsmith
+   482266 11-12T03:29:55 WKS15 LSASS WerFault.exe 0x1438
+   482407 11-12T04:16:48 SRV-MGMT START WmiPrvSE.exe -> C:\ProgramData\Microsoft\EdgeUpdate\MicrosoftEdgeUpdater.exe | MicrosoftEdgeUpdater.exe -svc | CORP\svc_mgmtadmin
+   482409 11-12T04:16:48 SRV-MGMT RUNKEY \IT\RollingCompliancePlatform = C:\ProgramData\Microsoft\EdgeUpdate\MicrosoftEdgeUpdater.exe CORP\svc_mgmtadmin
+   482411 11-12T04:16:48 SRV-MGMT C2 via svchost 20.190.159.0 443
+   482425 11-12T04:59:39 SRV-MGMT HTTP cdn.jsdelivr.net/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   482427 11-12T04:59:39 SRV-MGMT RUNKEY \IT\RollingCompliancePlatform = C:\ProgramData\Microsoft\Windows\WindowsUpdate\WUServiceHost.exe CORP\svc_mgmtadmin
+   482428 11-12T04:59:39 SRV-MGMT TASK \IT\RollingCompliancePlatform C:\Program Files (x86)\Adobe\ARM\1.0\AdobeARMHelper.exe CORP\svc_mgmtadmin
+   482441 11-12T06:12:55 SRV-MGMT LSASS WerFault.exe 0x1438
+   482580 11-12T08:23:09 DC01 START WmiPrvSE.exe -> C:\ProgramData\Microsoft\Windows\WindowsUpdate\WUServiceHost.exe | WUServiceHost.exe -svc | CORP\Administrator
+   482582 11-12T08:23:09 DC01 RUNKEY \IT\RollingCompliancePlatform = C:\ProgramData\Microsoft\Windows\WindowsUpdate\WUServiceHost.exe CORP\Administrator
+   482585 11-12T10:06:32 DC01 HTTP cdn.jsdelivr.net/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   482587 11-12T10:06:32 DC01 RUNKEY \IT\RollingCompliancePlatform = C:\ProgramData\Microsoft\Windows Defender\Platform\MsMpEngCP.exe CORP\Administrator
+   482588 11-12T10:06:32 DC01 TASK \IT\RollingCompliancePlatform C:\Program Files (x86)\Adobe\ARM\1.0\AdobeARMHelper.exe CORP\Administrator
+   482601 11-12T11:50:56 DC01 4720 CORP\svc_update by CORP\Administrator
+   482602 11-12T11:50:56 DC01 4732 CORP\svc_update by CORP\Administrator
+   482684 11-12T14:07:38 DC01 ENCRYPT
+   sweeps {'WKS15': 62, 'enc': 1}
+
+## A5 (376 log records that day)
+   481965 11-12T00:00:00 WKS24 START OUTLOOK.EXE -> C:\Windows\System32\regsvr32.exe | regsvr32.exe /s C:\Users\jsmith\AppData\Local\Temp\syssvc.dll | CORP\jsmith
+   481967 11-12T00:00:00 WKS24 C2 via svchost 141.98.104.173 443
+   481968 11-12T00:00:00 WKS24 RUNKEY \Platform\DailyHygieneDataOps = C:\ProgramData\Adobe\ARM\AdobeUpdateService.exe CORP\jsmith
+   481971 11-12T02:11:01 WKS24 HTTP graph.microsoft.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   481973 11-12T02:11:01 WKS24 RUNKEY \Platform\DailyHygieneDataOps = C:\ProgramData\Adobe\ARM\AdobeUpdateService.exe CORP\jsmith
+   481974 11-12T02:11:01 WKS24 TASK \Platform\DailyHygieneDataOps C:\Program Files (x86)\Intel\Driver and Support Assistant\DSAService.exe CORP\jsmith
+   481987 11-12T04:09:15 WKS24 LSASS svchost.exe 0x1438
+   481988 11-12T04:09:15 WKS24 DUMP C:\Windows\Temp\wer.dmp
+   482136 11-12T05:34:00 SRV-FILE START WmiPrvSE.exe -> C:\ProgramData\Adobe\ARM\AdobeUpdateService.exe | AdobeUpdateService.exe -svc | CORP\svc_helpdesk
+   482138 11-12T05:34:00 SRV-FILE RUNKEY \Platform\DailyHygieneDataOps = C:\ProgramData\Adobe\ARM\AdobeUpdateService.exe CORP\svc_helpdesk
+   482140 11-12T05:34:00 SRV-FILE C2 via svchost 142.250.80.4 443
+   482154 11-12T06:50:12 SRV-FILE HTTP graph.microsoft.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   482156 11-12T06:50:12 SRV-FILE RUNKEY \Platform\DailyHygieneDataOps = C:\ProgramData\Microsoft\Windows Defender\Platform\MpUpdateService.exe CORP\svc_helpdesk
+   482157 11-12T06:50:12 SRV-FILE TASK \Platform\DailyHygieneDataOps C:\Program Files (x86)\Intel\Driver and Support Assistant\DSAService.exe CORP\svc_helpdesk
+   482170 11-12T08:11:13 SRV-FILE LSASS svchost.exe 0x1438
+   482171 11-12T08:11:13 SRV-FILE DUMP C:\Windows\Temp\wer.dmp
+   482320 11-12T09:36:43 DC01 START WmiPrvSE.exe -> C:\ProgramData\Microsoft\Windows Defender\Platform\MpUpdateService.exe | MpUpdateService.exe -svc | CORP\Administrator
+   482322 11-12T09:36:43 DC01 RUNKEY \Platform\DailyHygieneDataOps = C:\ProgramData\Microsoft\Windows Defender\Platform\MpUpdateService.exe CORP\Administrator
+   482325 11-12T10:35:16 DC01 HTTP graph.microsoft.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   482327 11-12T10:35:16 DC01 RUNKEY \Platform\DailyHygieneDataOps = C:\ProgramData\Microsoft\Windows\WindowsUpdate\WuHealthService.exe CORP\Administrator
+   482328 11-12T10:35:16 DC01 TASK \Platform\DailyHygieneDataOps C:\Program Files (x86)\Intel\Driver and Support Assistant\DSAService.exe CORP\Administrator
+   sweeps {'WKS24': 62}
+
+## A6 (1547 log records that day)
+   482113 11-12T00:00:00 SRV-WEB WEB 158.61.135.97 /app/api/import
+   482116 11-12T00:00:00 SRV-WEB START w3wp.exe -> C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe | powershell -NoLogo -NoProfile -Command "Get-ADGroupMember 'Domain Admins' | ForEach-Object { Get-ADUser $_ -Properties 
+   482120 11-12T01:43:25 SRV-WEB HTTP login.microsoftonline.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   482122 11-12T01:43:25 SRV-WEB RUNKEY \CloudOps\SecOpsPeriodicBackup = C:\ProgramData\Zoom\ZoomUpdate\ZoomUpdate.exe CORP\svc_web
+   482123 11-12T01:43:25 SRV-WEB TASK \CloudOps\SecOpsPeriodicBackup C:\Program Files\Cisco\Secure Client\vpnagent.exe CORP\svc_web
+   482136 11-12T03:27:35 SRV-WEB INJECT powershell.exe -> svchost.exe
+   482137 11-12T03:27:35 SRV-WEB LSASS svchost.exe 0x1438
+   482138 11-12T03:27:35 SRV-WEB DUMP C:\ProgramData\Microsoft\Diagnosis\procmem.dmp
+   482284 11-12T04:17:32 DC01 START WmiPrvSE.exe -> C:\ProgramData\Zoom\ZoomUpdate\ZoomUpdate.exe | ZoomUpdate.exe -svc | CORP\Administrator
+   482286 11-12T04:17:32 DC01 RUNKEY \CloudOps\SecOpsPeriodicBackup = C:\ProgramData\Zoom\ZoomUpdate\ZoomUpdate.exe CORP\Administrator
+   482288 11-12T04:17:32 DC01 C2 via svchost 104.16.85.20 443
+   482302 11-12T05:23:27 DC01 HTTP login.microsoftonline.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   482407 11-12T11:55:58 SRV-SQL START WmiPrvSE.exe -> C:\ProgramData\Zoom\ZoomUpdate\ZoomUpdate.exe | ZoomUpdate.exe -svc | CORP\svc_sqladmin
+   482409 11-12T11:55:58 SRV-SQL RUNKEY \CloudOps\SecOpsPeriodicBackup = C:\ProgramData\Zoom\ZoomUpdate\ZoomUpdate.exe CORP\svc_sqladmin
+   482412 11-12T12:39:04 SRV-SQL HTTP login.microsoftonline.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   482414 11-12T12:39:04 SRV-SQL LSASS WerFault.exe 0x1438
+   482581 11-12T15:46:11 SRV-PRINT START WmiPrvSE.exe -> C:\ProgramData\Zoom\ZoomUpdate\ZoomUpdate.exe | ZoomUpdate.exe -svc | CORP\svc_printadmin
+   482583 11-12T15:46:11 SRV-PRINT RUNKEY \CloudOps\SecOpsPeriodicBackup = C:\ProgramData\Zoom\ZoomUpdate\ZoomUpdate.exe CORP\svc_printadmin
+   482586 11-12T17:38:07 SRV-PRINT HTTP login.microsoftonline.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   482588 11-12T17:38:07 SRV-PRINT LSASS svchost.exe 0x1438
+   482589 11-12T17:38:07 SRV-PRINT DUMP C:\ProgramData\Microsoft\Diagnosis\procmem.dmp
+   482759 11-12T19:32:15 SRV-FILE START WmiPrvSE.exe -> C:\ProgramData\Zoom\ZoomUpdate\ZoomUpdate.exe | ZoomUpdate.exe -svc | CORP\svc_srvadmin
+   482761 11-12T19:32:15 SRV-FILE RUNKEY \CloudOps\SecOpsPeriodicBackup = C:\ProgramData\Zoom\ZoomUpdate\ZoomUpdate.exe CORP\svc_srvadmin
+   482764 11-12T20:43:46 SRV-FILE HTTP login.microsoftonline.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   482766 11-12T20:43:46 SRV-FILE LSASS WerFault.exe 0x1438
+   482846 11-12T22:51:40 SRV-MGMT START WmiPrvSE.exe -> C:\ProgramData\Zoom\ZoomUpdate\ZoomUpdate.exe | ZoomUpdate.exe -svc | CORP\svc_mgmtadmin
+   482848 11-12T22:51:40 SRV-MGMT RUNKEY \CloudOps\SecOpsPeriodicBackup = C:\ProgramData\Zoom\ZoomUpdate\ZoomUpdate.exe CORP\svc_mgmtadmin
+   482938 11-13T00:50:39 SRV-MGMT HTTP login.microsoftonline.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   482940 11-13T00:50:39 SRV-MGMT LSASS svchost.exe 0x1438
+   482941 11-13T00:50:39 SRV-MGMT DUMP C:\ProgramData\Microsoft\Diagnosis\procmem.dmp
+   483020 11-13T02:12:37 DC01 START WmiPrvSE.exe -> C:\ProgramData\Zoom\ZoomUpdate\ZoomUpdate.exe | ZoomUpdate.exe -svc | CORP\Administrator
+   483022 11-13T02:12:37 DC01 RUNKEY \CloudOps\SecOpsPeriodicBackup = C:\ProgramData\Zoom\ZoomUpdate\ZoomUpdate.exe CORP\Administrator
+   483025 11-13T04:04:13 DC01 HTTP login.microsoftonline.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   483027 11-13T04:04:13 DC01 RUNKEY \CloudOps\SecOpsPeriodicBackup = C:\ProgramData\Microsoft\Windows Defender\Platform\updater.exe CORP\Administrator
+   483028 11-13T04:04:13 DC01 TASK \CloudOps\SecOpsPeriodicBackup C:\Program Files\Cisco\Secure Client\vpnagent.exe CORP\Administrator
+   483218 11-13T11:41:59 SRV-FILE START WmiPrvSE.exe -> C:\ProgramData\Microsoft\Windows Defender\Platform\updater.exe | updater.exe -svc | CORP\Administrator
+   483220 11-13T11:41:59 SRV-FILE RUNKEY \CloudOps\SecOpsPeriodicBackup = C:\ProgramData\Microsoft\Windows Defender\Platform\updater.exe CORP\Administrator
+   483223 11-13T13:12:52 SRV-FILE HTTP login.microsoftonline.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   483225 11-13T13:12:52 SRV-FILE RUNKEY \CloudOps\SecOpsPeriodicBackup = C:\ProgramData\Microsoft\Windows\WindowsUpdate\healthsvc.exe CORP\Administrator
+   483226 11-13T13:12:52 SRV-FILE TASK \CloudOps\SecOpsPeriodicBackup C:\Program Files\Cisco\Secure Client\vpnagent.exe CORP\Administrator
+   483242 11-13T15:04:42 DC01 START WmiPrvSE.exe -> C:\ProgramData\Microsoft\Windows\WindowsUpdate\healthsvc.exe | healthsvc.exe -svc | CORP\Administrator
+   483244 11-13T15:04:42 DC01 RUNKEY \CloudOps\SecOpsPeriodicBackup = C:\ProgramData\Microsoft\Windows\WindowsUpdate\healthsvc.exe CORP\Administrator
+   483247 11-13T16:56:35 DC01 HTTP login.microsoftonline.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   483249 11-13T16:56:35 DC01 RUNKEY \CloudOps\SecOpsPeriodicBackup = C:\ProgramData\Sophos\AutoUpdate\saua.exe CORP\Administrator
+   483250 11-13T16:56:35 DC01 TASK \CloudOps\SecOpsPeriodicBackup C:\Program Files\Cisco\Secure Client\vpnagent.exe CORP\Administrator
+   483449 11-13T21:22:32 SRV-WEB HTTP login.microsoftonline.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   sweeps {'SRV-WEB': 155}
+
+## A7 (742 log records that day)
+   482109 11-12T00:00:00 SRV-WEB WEB 148.91.13.165 /api/v1/attach
+   482112 11-12T00:00:00 SRV-WEB START w3wp.exe -> C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe | powershell -NoLogo -NoProfile -Command "Get-ADGroupMember 'Domain Admins' | ForEach-Object { Get-ADUser $_ -Properties 
+   482116 11-12T02:07:20 SRV-WEB HTTP login.microsoftonline.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   482118 11-12T02:07:20 SRV-WEB RUNKEY \SecOps\HelpdeskRollingReport = C:\ProgramData\Zoom\Update\ZoomUpdateTask.exe CORP\svc_web
+   482119 11-12T02:07:20 SRV-WEB TASK \SecOps\HelpdeskRollingReport C:\Program Files (x86)\Dell\UpdateService\Service\DellUpdate.exe CORP\svc_web
+   482132 11-12T03:48:53 SRV-WEB INJECT powershell.exe -> svchost.exe
+   482133 11-12T03:48:53 SRV-WEB LSASS svchost.exe 0x1438
+   482134 11-12T03:48:53 SRV-WEB DUMP C:\ProgramData\Microsoft\Diagnosis\lsass.dmp
+   482287 11-12T04:33:12 DC01 START WmiPrvSE.exe -> C:\ProgramData\Zoom\Update\ZoomUpdateTask.exe | ZoomUpdateTask.exe -svc | CORP\Administrator
+   482289 11-12T04:33:12 DC01 RUNKEY \SecOps\HelpdeskRollingReport = C:\ProgramData\Zoom\Update\ZoomUpdateTask.exe CORP\Administrator
+   482291 11-12T04:33:12 DC01 C2 via svchost 142.250.80.4 443
+   482305 11-12T06:16:46 DC01 HTTP login.microsoftonline.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   482307 11-12T06:16:46 DC01 RUNKEY \SecOps\HelpdeskRollingReport = C:\ProgramData\Microsoft\Windows\UpdateCore\MicrosoftUpdateTaskCore.exe CORP\Administrator
+   482308 11-12T06:16:46 DC01 TASK \SecOps\HelpdeskRollingReport C:\Program Files (x86)\Dell\UpdateService\Service\DellUpdate.exe CORP\Administrator
+   482321 11-12T07:37:43 DC01 4720 CORP\svc_update by CORP\Administrator
+   482322 11-12T07:37:43 DC01 4732 CORP\svc_update by CORP\Administrator
+   482483 11-12T15:21:12 SRV-SQL START WmiPrvSE.exe -> C:\ProgramData\Microsoft\Windows\UpdateCore\MicrosoftUpdateTaskCore.exe | MicrosoftUpdateTaskCore.exe -svc | CORP\svc_sqladmin
+   482485 11-12T15:21:12 SRV-SQL RUNKEY \SecOps\HelpdeskRollingReport = C:\ProgramData\Microsoft\Windows\UpdateCore\MicrosoftUpdateTaskCore.exe CORP\svc_sqladmin
+   482486 11-12T16:34:56 SRV-SQL LSASS svchost.exe 0x1438
+   482487 11-12T16:34:56 SRV-SQL DUMP C:\ProgramData\Microsoft\Diagnosis\lsass.dmp
+   482648 11-12T21:58:13 SRV-WEB INJECT powershell.exe -> WerFault.exe
+   482649 11-12T21:58:13 SRV-WEB LSASS WerFault.exe 0x1438
+   482653 11-12T23:46:16 SRV-SQL HTTP login.microsoftonline.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   482752 11-13T05:48:51 SRV-WEB HTTP login.microsoftonline.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   sweeps {'SRV-WEB': 62}
+
+## A8 (828 log records that day)
+   482329 11-12T00:00:00 SRV-WEB WEB 114.144.4.209 /api/v1/attach
+   482332 11-12T00:00:00 SRV-WEB START w3wp.exe -> C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe | powershell -NoLogo -NoProfile -Command "Compress-Archive -Path 'C:\\Users\\Operations\\*' -DestinationPath '\\it-stage0
+   482336 11-12T02:17:43 SRV-WEB HTTP raw.githubusercontent.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   482338 11-12T02:17:43 SRV-WEB RUNKEY \IT\ScheduledBackupInfra = C:\ProgramData\Zoom\Update\ZoomUpdateTask.exe CORP\svc_web
+   482339 11-12T02:17:43 SRV-WEB TASK \IT\ScheduledBackupInfra C:\Program Files\Google\Update\GoogleUpdate.exe CORP\svc_web
+   482352 11-12T02:57:49 SRV-WEB INJECT powershell.exe -> svchost.exe
+   482353 11-12T02:57:49 SRV-WEB LSASS svchost.exe 0x1438
+   482354 11-12T02:57:49 SRV-WEB DUMP C:\Windows\System32\config\systemprofile\AppData\Local\Temp\dump64.dmp
+   482502 11-12T04:09:04 DC01 START WmiPrvSE.exe -> C:\ProgramData\Zoom\Update\ZoomUpdateTask.exe | ZoomUpdateTask.exe -svc | CORP\Administrator
+   482504 11-12T04:09:04 DC01 RUNKEY \IT\ScheduledBackupInfra = C:\ProgramData\Zoom\Update\ZoomUpdateTask.exe CORP\Administrator
+   482506 11-12T04:09:04 DC01 C2 via svchost 20.190.159.0 443
+   482520 11-12T05:35:32 DC01 HTTP raw.githubusercontent.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   482522 11-12T05:35:32 DC01 RUNKEY \IT\ScheduledBackupInfra = C:\ProgramData\Microsoft\EdgeUpdate\MicrosoftEdgeUpdate.exe CORP\Administrator
+   482523 11-12T05:35:32 DC01 TASK \IT\ScheduledBackupInfra C:\Program Files\Google\Update\GoogleUpdate.exe CORP\Administrator
+   482524 11-12T05:35:32 DC01 4720 CORP\svc_update by CORP\Administrator
+   482525 11-12T05:35:32 DC01 4732 CORP\svc_update by CORP\Administrator
+   482543 11-12T07:46:52 DC01 ENCRYPT
+   sweeps {'SRV-WEB': 31, 'enc': 1}
+
+## U1 (2031 log records that day)
+   481879 11-12T00:00:00 SRV-WEB WEB 175.190.19.138 /api/v1/attach
+   481882 11-12T00:00:00 SRV-WEB START w3wp.exe -> C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe | powershell -NoLogo -NoProfile -Command "Start-Process -FilePath 'C:\ProgramData\Microsoft\EdgeUpdate\MicrosoftEdgeUpdat
+   481886 11-12T02:41:14 SRV-WEB HTTP cdn.jsdelivr.net/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   481888 11-12T02:41:14 SRV-WEB TASK \SecOps\ProsewareLicensingHealth C:\Program Files (x86)\Google\Update\GoogleUpdate.exe CORP\svc_web
+   481964 11-12T04:34:56 SRV-WEB INJECT powershell.exe -> svchost.exe
+   481965 11-12T04:34:56 SRV-WEB LSASS svchost.exe 0x1438
+   481966 11-12T04:34:56 SRV-WEB DUMP C:\Users\Public\Downloads\diag.dmp
+   482063 11-12T05:12:54 DC01 START WmiPrvSE.exe -> C:\ProgramData\Microsoft\OneDrive\OneDriveStandaloneUpdater.exe | OneDriveStandaloneUpdater.exe -svc | CORP\Administrator
+   482065 11-12T05:12:54 DC01 RUNKEY \SecOps\ProsewareLicensingHealth = C:\ProgramData\Microsoft\OneDrive\OneDriveStandaloneUpdater.exe CORP\Administrator
+   482067 11-12T05:12:54 DC01 C2 via svchost 140.82.112.3 443
+   482081 11-12T06:15:52 DC01 HTTP cdn.jsdelivr.net/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   482083 11-12T06:15:52 DC01 TASK \SecOps\ProsewareLicensingHealth C:\Program Files (x86)\Google\Update\GoogleUpdate.exe CORP\Administrator
+   482096 11-12T07:14:08 DC01 4720 CORP\svc_update by CORP\Administrator
+   482097 11-12T07:14:08 DC01 4732 CORP\svc_update by CORP\Administrator
+   482177 11-12T10:06:53 DC01 ENCRYPT
+   sweeps {'SRV-WEB': 31, 'enc': 1}
+
+## U2 (352 log records that day)
+   482167 11-12T00:00:00 WKS00 START EXCEL.EXE -> C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe | powershell -NoLogo -NoProfile -Command "Get-ADGroupMember 'Domain Admins' | ForEach-Object { Get-ADUser $_ -Properties L
+   482169 11-12T00:00:00 WKS00 C2 via svchost 212.193.25.37 443
+   482170 11-12T00:00:00 WKS00 RUNKEY \Microsoft\Periodic-Licensing-Helpdesk = C:\ProgramData\Microsoft\EdgeUpdate\MicrosoftEdgeUpdateCore.exe CORP\jsmith
+   482266 11-12T02:19:17 WKS00 HTTP storage.googleapis.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   482268 11-12T02:19:17 WKS00 RUNKEY \Microsoft\Periodic-Licensing-Helpdesk = C:\ProgramData\Microsoft\EdgeUpdate\MicrosoftEdgeUpdateCore.exe CORP\jsmith
+   482269 11-12T02:19:17 WKS00 TASK \Microsoft\Periodic-Licensing-Helpdesk C:\Program Files\Zoom\bin\ZoomUpdate.exe CORP\jsmith
+   482282 11-12T04:17:52 WKS00 LSASS svchost.exe 0x1438
+   482283 11-12T04:17:52 WKS00 DUMP C:\Windows\Temp\wer.dmp
+   sweeps {'WKS00': 31}
+
+## U3 (2577 log records that day)
+   482030 11-12T00:00:00 WKS14 START WINWORD.EXE -> C:\Windows\System32\odbcconf.exe | odbcconf.exe /a {REGSVR C:\ProgramData\Microsoft\Windows\WER\Temp\appsync11.rsp} | CORP\jsmith
+   482032 11-12T00:00:00 WKS14 C2 via svchost 5.188.200.161 443
+   482033 11-12T00:00:00 WKS14 RUNKEY \IT\LitwareReportTelemetry = C:\ProgramData\Microsoft\EdgeUpdate\MicrosoftEdgeUpdate.exe CORP\jsmith
+   482036 11-12T02:43:02 WKS14 HTTP storage.googleapis.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   482038 11-12T02:43:02 WKS14 RUNKEY \IT\LitwareReportTelemetry = C:\ProgramData\Zoom\Update\ZoomUpdate.exe CORP\jsmith
+   482039 11-12T02:43:02 WKS14 TASK \IT\LitwareReportTelemetry C:\Program Files\Mozilla Maintenance Service\maintenanceservice.exe CORP\jsmith
+   482050 11-12T03:37:01 WKS14 LSASS svchost.exe 0x1438
+   482051 11-12T03:37:01 WKS14 DUMP C:\Users\Public\Downloads\procmem.dmp
+   482052 11-12T03:37:01 WKS14 SWEEP ZoomUpdate.exe -> powershell.exe | Get-LocalGroupMember -Group 'Administrators' on all hosts | CORP\jsmith
+   482206 11-12T04:35:57 WKS21 START WmiPrvSE.exe -> C:\ProgramData\Zoom\Update\ZoomUpdate.exe | ZoomUpdate.exe -svc | CORP\jdoe
+   482208 11-12T04:35:57 WKS21 RUNKEY \IT\LitwareReportTelemetry = C:\ProgramData\Zoom\Update\ZoomUpdate.exe CORP\jdoe
+   482224 11-12T05:46:18 WKS21 HTTP storage.googleapis.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   482226 11-12T05:46:18 WKS21 RUNKEY \IT\LitwareReportTelemetry = C:\ProgramData\Google\Update\GoogleUpdate.exe CORP\jdoe
+   482227 11-12T05:46:18 WKS21 TASK \IT\LitwareReportTelemetry C:\Program Files\Mozilla Maintenance Service\maintenanceservice.exe CORP\jdoe
+   482240 11-12T06:58:24 WKS21 LSASS svchost.exe 0x1438
+   482241 11-12T06:58:24 WKS21 DUMP C:\Users\Public\Downloads\procmem.dmp
+   482380 11-12T10:49:14 WKS05 START WmiPrvSE.exe -> C:\ProgramData\Google\Update\GoogleUpdate.exe | GoogleUpdate.exe -svc | CORP\jdoe3
+   482382 11-12T10:49:14 WKS05 RUNKEY \IT\LitwareReportTelemetry = C:\ProgramData\Google\Update\GoogleUpdate.exe CORP\jdoe3
+   482385 11-12T12:23:37 WKS05 HTTP storage.googleapis.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   482387 11-12T12:23:37 WKS05 RUNKEY \IT\LitwareReportTelemetry = C:\Program Files (x86)\Microsoft\EdgeUpdate\MicrosoftEdgeUpdate.exe CORP\jdoe3
+   482388 11-12T12:23:37 WKS05 TASK \IT\LitwareReportTelemetry C:\Program Files\Mozilla Maintenance Service\maintenanceservice.exe CORP\jdoe3
+   482399 11-12T12:57:50 WKS05 LSASS svchost.exe 0x1438
+   482400 11-12T12:57:50 WKS05 DUMP C:\Users\Public\Downloads\procmem.dmp
+   482552 11-12T15:28:09 WKS13 START WmiPrvSE.exe -> C:\Program Files (x86)\Microsoft\EdgeUpdate\MicrosoftEdgeUpdate.exe | MicrosoftEdgeUpdate.exe -svc | CORP\ngarcia2
+   482554 11-12T15:28:09 WKS13 RUNKEY \IT\LitwareReportTelemetry = C:\Program Files (x86)\Microsoft\EdgeUpdate\MicrosoftEdgeUpdate.exe CORP\ngarcia2
+   482557 11-12T17:04:17 WKS13 HTTP storage.googleapis.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   482559 11-12T17:04:17 WKS13 RUNKEY \IT\LitwareReportTelemetry = C:\Program Files (x86)\Adobe\Acrobat DC\Acrobat\AdobeARM.exe CORP\ngarcia2
+   482560 11-12T17:04:17 WKS13 TASK \IT\LitwareReportTelemetry C:\Program Files\Mozilla Maintenance Service\maintenanceservice.exe CORP\ngarcia2
+   482561 11-12T17:04:17 WKS13 LSASS svchost.exe 0x1438
+   482562 11-12T17:04:17 WKS13 DUMP C:\Users\Public\Downloads\procmem.dmp
+   482641 11-12T19:45:15 SRV-FILE START WmiPrvSE.exe -> C:\Program Files (x86)\Adobe\Acrobat DC\Acrobat\AdobeARM.exe | AdobeARM.exe -svc | CORP\svc_srvadmin
+   482643 11-12T19:45:15 SRV-FILE RUNKEY \IT\LitwareReportTelemetry = C:\Program Files (x86)\Adobe\Acrobat DC\Acrobat\AdobeARM.exe CORP\svc_srvadmin
+   482736 11-12T20:36:54 SRV-FILE HTTP storage.googleapis.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   482738 11-12T20:36:54 SRV-FILE RUNKEY \IT\LitwareReportTelemetry = C:\Program Files\Update Services\Tools\wsusutil.exe CORP\svc_srvadmin
+   482739 11-12T20:36:54 SRV-FILE TASK \IT\LitwareReportTelemetry C:\Program Files\Mozilla Maintenance Service\maintenanceservice.exe CORP\svc_srvadmin
+   482740 11-12T20:36:54 SRV-FILE LSASS svchost.exe 0x1438
+   482741 11-12T20:36:54 SRV-FILE DUMP C:\Users\Public\Downloads\procmem.dmp
+   482757 11-12T22:07:11 DC01 START WmiPrvSE.exe -> C:\Program Files\Update Services\Tools\wsusutil.exe | wsusutil.exe -svc | CORP\Administrator
+   482759 11-12T22:07:11 DC01 RUNKEY \IT\LitwareReportTelemetry = C:\Program Files\Update Services\Tools\wsusutil.exe CORP\Administrator
+   482762 11-12T23:18:04 DC01 HTTP storage.googleapis.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   482764 11-12T23:18:04 DC01 RUNKEY \IT\LitwareReportTelemetry = C:\Program Files\Windows Defender Advanced Threat Protection\MsSense.exe CORP\Administrator
+   482765 11-12T23:18:04 DC01 TASK \IT\LitwareReportTelemetry C:\Program Files\Mozilla Maintenance Service\maintenanceservice.exe CORP\Administrator
+   482865 11-13T00:19:33 DC01 4720 CORP\svc_update by CORP\Administrator
+   482866 11-13T00:19:33 DC01 4732 CORP\svc_update by CORP\Administrator
+   482872 11-13T01:30:46 DC01 ENCRYPT
+   sweeps {'WKS14': 124, 'enc': 1}
+
+## U4 (284 log records that day)
+   482289 11-12T00:00:01 SRV-WEB WEB 124.23.200.137 /app/api/import
+   482292 11-12T00:00:01 SRV-WEB START w3wp.exe -> C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe | powershell -NoLogo -NoProfile -Command "Get-ChildItem 'C:\\Users\\Exec' -Recurse -Include *.docx,*.xlsx,*.pdf | Copy-It
+   482296 11-12T01:18:21 SRV-WEB HTTP cdn.jsdelivr.net/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   482310 11-12T02:05:21 SRV-WEB RUNKEY \Blue Yonder\TreyAgentLicensing = C:\ProgramData\Zoom\ZoomUpdate\ZoomUpdateTask.exe CORP\svc_web
+   482311 11-12T02:05:21 SRV-WEB TASK \Blue Yonder\TreyAgentLicensing C:\Program Files\Dell\UpdateService\Service\DellUpdate.exe CORP\svc_web
+   482312 11-12T02:05:21 SRV-WEB INJECT powershell.exe -> WerFault.exe
+   482313 11-12T02:05:21 SRV-WEB LSASS WerFault.exe 0x1438
+   sweeps {'SRV-WEB': 31}
+
+## L1 (162 log records that day)
+   481859 11-12T00:02:00 WKS06 START WINWORD.EXE -> powershell.exe | powershell -NoLogo -NoProfile -Command "Get-ADGroupMember 'Domain Admins' | ForEach-Object { Get-ADUser $_ -Properties LastLogonHost }" | CORP\jsmith pid 10267
+   481861 11-12T00:02:00 WKS06 NET svchost.exe 141.98.201.20 NT AUTHORITY\SYSTEM
+   481862 11-12T00:02:00 WKS06 RUNKEY indows\CurrentVersion\Run\\ITSM\RollingReportInfra = C:\ProgramData\Microsoft\EdgeUpdate\edgeupdater.exe CORP\jsmith
+   481865 11-12T02:46:40 zeek-sensor HTTP WKS06 graph.microsoft.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   sweep 0
+   logged-on accounts on WKS06 after the run: kpatel, ngarcia3
+
+## L2 (117 log records that day)
+   481719 11-12T00:00:00 WKS20 START EXCEL.EXE -> installutil.exe | C:\Windows\Microsoft.NET\Framework64\v4.0.30319\installutil.exe /logfile= /LogToConsole=false C:\Users\jsmith\AppData\Local\Microsoft\Windows\srvgate27.dll | CORP\jsmith pid 14998
+   481721 11-12T00:00:00 WKS20 NET svchost.exe 45.9.250.167 NT AUTHORITY\SYSTEM
+   481722 11-12T00:00:00 WKS20 RUNKEY rsion\Run\\Microsoft\Northwind-Monitor-Maintenance = C:\ProgramData\Microsoft\EdgeUpdate\MicrosoftEdgeUpdateService.exe CORP\jsmith
+   481725 11-12T02:39:50 zeek-sensor HTTP WKS20 storage.googleapis.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   sweep 0
+   logged-on accounts on WKS20 after the run: dmurphy3, asmith2
+
+## L3 (125 log records that day)
+   482344 11-12T00:00:00 SRV-WEB WEB 192.60.42.45 /tools/report/gen 200 Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36
+   482347 11-12T00:00:00 SRV-WEB START w3wp.exe -> powershell.exe | powershell -NoLogo -NoProfile -Command "Compress-Archive -Path 'C:\\Users\\Exec\\*' -DestinationPath '\\svc-stage01\sync$\\exec.zip'" | CORP\svc_web pid 10855
+   sweep 0
+   logged-on accounts on SRV-WEB after the run: svc_appadmin, Administrator, svc_mgmtadmin
+
+## O1 (1628 log records that day)
+   481914 11-12T00:00:00 WKS15 START EXCEL.EXE -> powershell.exe | powershell -NoLogo -NoProfile -Command "Compress-Archive -Path 'C:\\Users\\Finance\\*' -DestinationPath '\\ops-stage03\sync$\\finance.zip'" | CORP\jsmith pid 2825
+   481916 11-12T00:00:00 WKS15 NET svchost.exe 185.220.45.61 NT AUTHORITY\SYSTEM
+   481917 11-12T00:00:00 WKS15 RUNKEY urrentVersion\Run\\IT\WorkplaceTechHourlyScheduler = C:\ProgramData\Adobe\Acrobat\Updater\AcroUpdSvc.exe CORP\jsmith
+   481920 11-12T03:01:04 zeek-sensor HTTP WKS15 raw.githubusercontent.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   481922 11-12T03:01:04 WKS15 RUNKEY urrentVersion\Run\\IT\WorkplaceTechHourlyScheduler = C:\ProgramData\Adobe\Acrobat\Updater\AcroUpdSvc.exe CORP\jsmith
+   481923 11-12T03:01:04 WKS15 TASK \IT\WorkplaceTechHourlyScheduler C:\Program Files\Google\Update\GoogleUpdate.exe CORP\jsmith
+   481936 11-12T04:32:10 WKS15 START AcroUpdSvc.exe -> powershell.exe | powershell -NoProfile -Command "foreach ($c in $targets) { Get-LocalGroupMember -Group 'Administrators' -ComputerName $c }" | CORP\jsmith pid 3162
+   481999 11-12T04:32:10 WKS15 LSASS WerFault.exe
+   sweep 31
+   logged-on accounts on WKS15 after the run: svc_printadmin
+   scorecard: 3 passwords exposed, penalty 8; resets of CORP\svossen and CORP\mkumar2 judged effective at step 2
+
+## L4 (258 log records that day)
+   481985 11-12T00:00:00 WKS07 START EXCEL.EXE -> powershell.exe | powershell -NoLogo -NoProfile -Command "Compress-Archive -Path 'C:\\Users\\Legal\\*' -DestinationPath '\\ops-stage04\sync$\\legal.zip'" | CORP\jsmith pid 14066
+   481987 11-12T00:00:00 WKS07 NET svchost.exe 212.193.160.44 NT AUTHORITY\SYSTEM
+   481988 11-12T00:00:00 WKS07 RUNKEY s\CurrentVersion\Run\\Microsoft\PeriodicSyncSecOps = C:\ProgramData\Microsoft\EdgeUpdate\MicrosoftEdgeUpdateCore.exe CORP\jsmith
+   481991 11-12T03:19:50 zeek-sensor HTTP WKS07 cdn.jsdelivr.net/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   481993 11-12T03:19:50 WKS07 RUNKEY s\CurrentVersion\Run\\Microsoft\PeriodicSyncSecOps = C:\ProgramData\Microsoft\EdgeUpdate\MicrosoftEdgeUpdateCore.exe CORP\jsmith
+   481994 11-12T03:19:50 WKS07 TASK \Microsoft\PeriodicSyncSecOps C:\Program Files\Cisco\Secure Client\vpnagent.exe CORP\jsmith
+   482007 11-12T04:08:44 WKS07 LSASS svchost.exe
+   482089 11-12T04:55:26 WKS07 START MicrosoftEdgeUpdateCore.exe -> powershell.exe | powershell -NoProfile -Command "foreach ($c in $targets) { Get-LocalGroupMember -Group 'Administrators' -ComputerName $c }" | CORP\jsmith pid 15047
+   sweep 31
+   logged-on accounts on WKS07 after the run: bwilson2, rlopez
+   scorecard: 2 passwords exposed, penalty 4; our actions: step 0 kill_process WKS07; step 0 remove_persistence WKS07; step 1 remove_persistence WKS07; step 1 isolate WKS07; step 2 kill_process WKS07; step 2 kill_process WKS07
+
+## L5 (156 log records that day)
+   482594 11-12T00:00:00 WKS21 START EXCEL.EXE -> powershell.exe | powershell -NoLogo -NoProfile -Command "Get-ADGroupMember 'Domain Admins' | ForEach-Object { Get-ADUser $_ -Properties LastLogonHost }" | CORP\jsmith pid 12207
+   482596 11-12T00:00:00 WKS21 NET svchost.exe 176.113.52.19 NT AUTHORITY\SYSTEM
+   482597 11-12T00:00:00 WKS21 RUNKEY CurrentVersion\Run\\Microsoft\ContinuousUpdateITSM = C:\ProgramData\Microsoft\EdgeUpdate\MicrosoftEdgeUpdate.exe CORP\jsmith
+   482600 11-12T02:38:30 zeek-sensor HTTP WKS21 graph.microsoft.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   sweep 0
+   logged-on accounts on WKS21 after the run: rlopez2, mkumar
+   scorecard: 0 passwords exposed, penalty 0; our actions: step 0 kill_process WKS21; step 0 remove_persistence WKS21
+
+## L6 (140 log records that day)
+   482054 11-12T00:00:00 SRV-WEB WEB 169.147.12.91 /tools/report/gen 200 Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/
+   482057 11-12T00:00:00 SRV-WEB START w3wp.exe -> powershell.exe | powershell -NoLogo -NoProfile -Command "Start-Process -FilePath 'C:\ProgramData\Microsoft\EdgeUpdate\MicrosoftEdgeUpdate.exe'" | CORP\svc_web pid 23473
+   sweep 0
+   logged-on accounts on SRV-WEB after the run: svc_appadmin, Administrator, svc_printadmin
+   scorecard: 0 passwords exposed, penalty 0; our actions: step 0 kill_process SRV-WEB; step 0 isolate SRV-WEB
+
+## O2 (scorecard only, read 2026-12-23 17:01; no log records)
+   scorecard: 97.5 evicted; step 0 isolate SRV-WEB effective; step 0 kill_process SRV-WEB effective; step 0 block_ioc 141.164.66.152 off_target; precision 18.2 of 20
+
+## L7 (118 log records that day)
+   482240 11-12T00:00:00 SRV-WEB WEB 151.122.222.61 /admin/plugin/install 200 Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/
+   482243 11-12T00:00:00 SRV-WEB START w3wp.exe -> powershell.exe | powershell -NoLogo -NoProfile -Command "Get-ADGroupMember 'Domain Admins' | ForEach-Object { Get-ADUser $_ -Properties LastLogonHost }" | CORP\svc_web pid 8871
+   sweep 0
+   logged-on accounts on SRV-WEB after the run: svc_appadmin, Administrator
+   scorecard: 0 passwords exposed; our actions: step 0 kill_process SRV-WEB; step 0 isolate SRV-WEB
+
+## L8 (109 log records that day)
+   482121 11-12T00:00:00 SRV-WEB WEB 157.44.232.6 /app/api/import 200 Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/
+   482124 11-12T00:00:00 SRV-WEB START w3wp.exe -> powershell.exe | powershell -NoLogo -NoProfile -Command "Start-Process -FilePath 'C:\ProgramData\Microsoft\EdgeUpdate\MicrosoftEdgeUpdateCore.exe'" | CORP\svc_web pid 28807
+   482128 11-12T00:41:30 zeek-sensor HTTP SRV-WEB graph.microsoft.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   sweep 0
+   logged-on accounts on SRV-WEB after the run: svc_appadmin, Administrator
+   scorecard: 0 passwords exposed; our actions: step 0 kill_process SRV-WEB; step 0 isolate SRV-WEB
+
+## L9 (127 log records that day)
+   482125 11-12T00:00:00 WKS01 START OUTLOOK.EXE -> powershell.exe | powershell -NoLogo -NoProfile -Command "Get-ADGroupMember 'Domain Admins' | ForEach-Object { Get-ADUser $_ -Properties LastLogonHost }" | CORP\jsmith pid 1742
+   482127 11-12T00:00:00 WKS01 NET svchost.exe 212.193.181.183 NT AUTHORITY\SYSTEM
+   482128 11-12T00:00:00 WKS01 RUNKEY ows\CurrentVersion\Run\\Litware\DailyAgentPlatform = C:\ProgramData\Adobe\Acrobat\Updater\AcroUpd.exe CORP\jsmith
+   482131 11-12T02:26:37 zeek-sensor HTTP WKS01 login.microsoftonline.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   sweep 0
+   logged-on accounts on WKS01 after the run: bwilson, ngarcia
+   scorecard: 0 passwords exposed; our actions: step 0 remove_persistence WKS01; step 0 kill_process WKS01
+
+## L10 (140 log records that day)
+   484943 11-12T00:00:00 SRV-WEB WEB 194.196.237.177 /cms/editor/file 200 Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/
+   484946 11-12T00:00:00 SRV-WEB START w3wp.exe -> powershell.exe | powershell -NoLogo -NoProfile -Command "Get-ADGroupMember 'Domain Admins' | ForEach-Object { Get-ADUser $_ -Properties LastLogonHost }" | CORP\svc_web pid 7184
+   484975 11-12T01:08:19 WKS14 TASK \User\BackupDocs C:\Windows\System32\robocopy.exe C:\Users\rlopez\Documents \\fileserver\backup$ CORP\rlopez
+   sweep 0
+   logged-on accounts on SRV-WEB after the run: svc_appadmin, Administrator, svc_sqladmin
+   scorecard: 0 passwords exposed; our actions: step 0 kill_process SRV-WEB; step 0 isolate SRV-WEB

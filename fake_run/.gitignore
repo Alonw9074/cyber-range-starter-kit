@@ -1,0 +1,6 @@
+# A copy of a range's logs, and what a run makes from it. Made locally, not shared.
+snapshot/
+report.html
+trace.json
+cache.db
+__pycache__/

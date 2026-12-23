@@ -10,7 +10,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from agent import RecordingRangeClient, gather_evidence, run_path
+from agent import RecordingRangeClient, gather_correlations, run_path
 from mock_server import DEMO, SAMPLE, running_server
 from starter_kit.client import RangeClient, RangeError
 
@@ -31,7 +31,7 @@ def capture_snapshot(api, record_dir=None):
     if not base:
         raise ValueError("provide the range API URL")
     client = RecordingRangeClient(base, dry_run=True, record_dir=record_dir)
-    gather_evidence(client)
+    gather_correlations(client)
     client.finish_snapshot()
     return client.directory
 
@@ -64,6 +64,7 @@ def run_demo(logs=SAMPLE, skeleton=False, record_dir=None):
         auth = "--token" if skeleton else "--api-key"
         cmd = [sys.executable, "-B", *entry, "--api", mock.url, auth, "demo", "--interval", "0.5"]
         if not skeleton:
+            cmd.extend(["--sync", "--cache-db", ":memory:"])
             cmd.extend(["--no-record"] if replay else ["--record-dir", str(directory)])
         run = subprocess.run(cmd, cwd=folder, env=env, capture_output=True, text=True,
                              timeout=20 + mock.rounds)

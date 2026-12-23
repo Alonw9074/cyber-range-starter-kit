@@ -55,7 +55,7 @@ class ClientTests(unittest.TestCase):
             rounds = []
             for tick in range(1, 5):
                 self.assertEqual(c.score()["ticks"], tick)
-                rounds.append([f["rule"] for item in agent.gather_evidence(c) for f in item["findings"]])
+                rounds.append([f["rule"] for item in agent.gather_correlations(c) for f in item["findings"]])
                 if tick < 4:
                     with self.assertRaisesRegex(RangeError, "409"):
                         c.scorecard()
@@ -93,7 +93,7 @@ class DetectionTests(unittest.TestCase):
         }
 
     def rules(self):
-        return [f["rule"] for item in agent.gather_evidence(self.client) for f in item["findings"]]
+        return [f["rule"] for item in agent.gather_correlations(self.client) for f in item["findings"]]
 
     def test_benign_control(self):
         self.rows = [e for e in self.rows if e["host"] in ("BACKUP-01", "WS-09")]
@@ -108,7 +108,7 @@ class DetectionTests(unittest.TestCase):
             if "process_id" in e:
                 e["process_id"] += 9000
         self.rows = list(reversed(self.rows + self.rows))
-        ev = agent.gather_evidence(self.client)
+        ev = agent.gather_correlations(self.client)
         self.assertEqual([i["host"] for i in ev], ["new-WS-14", "new-FS-02"])
         self.assertEqual(ev[0]["pids"], [13620])
         self.assertEqual(len(self.rules()), 5)
@@ -117,7 +117,7 @@ class DetectionTests(unittest.TestCase):
     def test_pid_reuse_and_dns_isolation(self):
         dns = next(e for e in self.rows if e["source"] == "network" and e["host"] == "WS-14")
         dns["id.orig_h"] = "10.42.0.9"
-        self.assertEqual(agent.gather_evidence(self.client)[0]["iocs"], ["203.0.113.41"])
+        self.assertEqual(agent.gather_correlations(self.client)[0]["iocs"], ["203.0.113.41"])
         start = next(e for e in self.rows if e.get("process_id") == 4620)
         self.rows.append(dict(start, _id="restart", timestamp="2026-12-23T09:12:15Z",
                               parent_image="explorer.exe"))
