@@ -1,7 +1,8 @@
 # test_db_idea — a judgment cache for the defender agent
 
-An experiment: take the cleared store and blacklist from the Investigator tool and put them
-inside the hackathon agent, so the model is only asked about activity it has not judged yet.
+An experiment: give the hackathon agent a small database of its own judgments (a cleared
+list and a blacklist), so the model is only asked about activity it has not judged yet. The
+verdicts are saved in a file, so the next run starts with what the last one learned.
 
 Everything is in `agent.py` (the starter-kit skeleton plus the cache). It is still one file,
 standard library only (`sqlite3`), and parses as Python 3.9.
@@ -13,35 +14,55 @@ cache sorts them:
 
 | What the cache knows about the item | What happens | Model cost |
 |---|---|---|
-| This exact sighting was already dealt with | skipped | none |
+| This exact sighting was already dealt with in this run | skipped | none |
+| Same activity is normal in this range's baseline | dropped | none |
 | Same activity was judged bad (confidence ≥ 0.7) | sent as KNOWN BAD, to be acted on, not re-judged | small |
-| Same activity is cleared (baseline, or judged benign ≥ 0.8) | dropped | none |
+| Same activity was judged benign (confidence ≥ 0.8) | dropped | none |
 | Nothing | sent as NEW; the model's verdict is stored | full |
 
 "Same activity" means the same identity: the kind of thing plus the fields that define it
 (for a process: image, command line, parent image), with host, pid and time left out. So a
 tool judged on one workstation is not paid for again on the next.
 
-The database has four tables: `clearances`, `blacklist`, `sightings` (what was already
-handled, and where) and `actions` (what was already sent to the range, so the same block or
-kill is never sent twice).
+## The rules
 
-## What comes from Investigator, and what is different
-
-Kept: one judgment per identity, reused everywhere; clearance only when the model is sure;
-a later judgment replaces an earlier one; a non-benign verdict ends a clearance.
-
-Different:
-
-- **Lives for one run.** Every `reset()` builds a new world, and the final uses hidden
-  seeds, so nothing learned in one run may be trusted in the next. The default is an
-  in-memory database. `--cache-db FILE` only helps an agent that restarts mid-run.
-- **The baseline fills it for free.** `gather_baseline()` (empty for now) returns what was
-  normal on the days before the attack; each item becomes a clearance without a model call.
+- One judgment per identity, reused everywhere.
+- A benign verdict clears an activity only when the model is sure. A later judgment
+  replaces an earlier one, and a non-benign verdict ends a clearance.
+- **The baseline fills the cache for free.** `gather_baseline()` (empty for now) returns
+  what was normal on the days before the attack; each item is cleared without a model call.
   This is where most of the saving should come from.
 - **Known bad still reaches the model**, because a new sighting needs a new action (kill
   this pid on this host). It arrives already judged.
-- **It also remembers actions**, which Investigator never took.
+- **Actions are remembered too**, so the same block or kill is not sent twice in a run.
+
+## What is saved between runs
+
+The verdicts are saved in `judgment_cache.db`, next to `agent.py`. Use `--cache-db FILE`
+to put the file somewhere else, or `--cache-db :memory:` to save nothing.
+
+| Table | Holds | Lifetime |
+|---|---|---|
+| `blacklist` | activities the model judged malicious or suspicious | saved in the file |
+| `clearances` | activities the model judged benign and was sure about | saved in the file |
+| `baseline` | what is normal in this range | this run only, in memory |
+| `sightings` | what was already dealt with, and where | this run only, in memory |
+| `actions` | what was already sent to the range | this run only, in memory |
+
+The last three describe one world, so they are not saved. After a reset every host is as it
+was and every action has to be sent again; and two agents sharing one file must not hold
+back each other's actions. The baseline is learned again at the start of each run, and it
+outranks a saved verdict: what this range does every day is normal here.
+
+Things to know:
+
+- **The contest evaluates `agent.py` alone.** The cache file is not part of the submission,
+  so a scored run starts with an empty cache unless the harness runs the agent twice in the
+  same folder. The saving helps your own practice runs.
+- **A verdict from one range is trusted in the next.** If a saved verdict is wrong for a
+  new range, the agent will not ask again. Delete the file to start clean.
+- **A cache file that cannot be used never stops the agent.** If the folder is read-only or
+  the file is damaged, the agent says so and keeps the run's verdicts in memory.
 
 ## What is not done
 

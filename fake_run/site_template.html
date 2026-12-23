@@ -116,7 +116,8 @@ h3 { font-size: 14.5px; margin: 0 0 6px; }
 
   <section id="database">
     <h2>The cache database</h2>
-    <p class="sub">Every row of every table, as the database stood when the run ended. The same database is saved next to this page as
+    <p class="sub">Every row of every table, as the database stood when the run ended. The agent saves the first two tables (the
+      verdicts) in a file for the next run, and holds the other three in memory for one run only. All five are copied next to this page as
       <code>cache.db</code> (SQLite). Columns marked "looked up" are added by this page; the rest are the stored columns. "at" is when the row was written, by this
       computer's clock during the run, not the time in the logs.</p>
     <div class="filters" id="db-tabs"></div>
@@ -376,18 +377,20 @@ drawSightings();
 // ---- the database ------------------------------------------------------------------
 const DB = R.db, PAGE = 50;
 const ABOUT = {
-  clearances: "Activities judged harmless. Source \"baseline\" means it was seen on an ordinary day and stored without asking the judge; " +
-    "\"hits\" counts how often the run met it again and dropped it.",
-  blacklist: "Activities the judge called malicious or suspicious. \"hits\" counts how often the run met the same activity again and " +
-    "sent it for action without a new verdict.",
-  sightings: "One row for each place an activity was dealt with, so the same sighting is not sent twice. Sightings dropped by the " +
-    "baseline are not stored here. Outcome \"shown\" means it was sent for action on an earlier verdict.",
-  actions: "Every action that reached the range, so the same action is not sent twice.",
+  blacklist: "Saved between runs. Activities the judge called malicious or suspicious. \"hits\" counts how often the same activity " +
+    "was met again and sent for action without a new verdict.",
+  clearances: "Saved between runs. Activities the judge called harmless and was sure about. Empty here: nothing harmless reached the " +
+    "judge in this run.",
+  baseline: "This run only. Activities seen on the ordinary days of this range, stored without asking the judge. \"hits\" counts " +
+    "how often the live day showed one again and it was dropped.",
+  sightings: "This run only. One row for each place an activity was dealt with, so the same sighting is not sent twice. Sightings " +
+    "dropped by the baseline are not stored here. Outcome \"shown\" means it was sent for action on an earlier verdict.",
+  actions: "This run only. Every action that reached the range, so the same action is not sent twice.",
 };
 const objects = name => { const t = DB[name]; return t.rows.map(r => Object.fromEntries(t.columns.map((c, i) => [c, r[i]]))); };
 const dbRows = Object.fromEntries(Object.keys(DB).map(k => [k, objects(k)]));
 const byIdentity = {};
-dbRows.clearances.concat(dbRows.blacklist).forEach(r => byIdentity[r.identity] = r);
+dbRows.clearances.concat(dbRows.blacklist, dbRows.baseline).forEach(r => byIdentity[r.identity] = r);
 const kv = text => { let o; try { o = JSON.parse(text); } catch (e) { return esc(text); }
   return Object.entries(o).map(([k, v]) => `<span class="kv"><span>${esc(k)}:</span> ${esc(v)}</span>`).join(""); };
 const clock = at => new Date(at * 1000).toLocaleTimeString("en-GB");

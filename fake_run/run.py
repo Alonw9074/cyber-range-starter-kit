@@ -13,7 +13,6 @@ verdicts were written by hand and say nothing about how a real model would judge
 import json
 import pathlib
 import re
-import sqlite3
 import sys
 
 import agent
@@ -252,18 +251,27 @@ def novelty_by_day(recording, host_id):
     return out
 
 
+TABLES = ("blacklist", "clearances", "baseline", "sightings", "actions")
+
+
 def dump_database(db):
-    """Every table of the cache, whole, for the report page; and a copy on disk."""
+    """Every table of the cache, whole, for the report page; and a copy on disk.
+
+    The copy holds all five tables so they can be looked at. The agent's own file keeps
+    only the first two: the rest is one run's state, which it holds in memory."""
     tables = {}
-    for name in ("clearances", "blacklist", "sightings", "actions"):
+    for name in TABLES:
         cur = db.execute("SELECT * FROM %s ORDER BY at, rowid" % name)
         tables[name] = {"columns": [c[0] for c in cur.description], "rows": [list(r) for r in cur]}
     target = HERE / "cache.db"
     if target.exists():
         target.unlink()
-    copy = sqlite3.connect(str(target))
-    db.backup(copy)
-    copy.close()
+    db.commit()
+    db.execute("ATTACH DATABASE ? AS export", (str(target),))
+    for name in TABLES:
+        db.execute("CREATE TABLE export.%s AS SELECT * FROM %s" % (name, name))
+    db.commit()
+    db.execute("DETACH DATABASE export")
     return tables
 
 
@@ -401,10 +409,9 @@ def main():
         },
         "cache": {
             "blacklist": table("SELECT kind, fields, label, confidence, rationale, hits FROM blacklist ORDER BY at"),
-            "clearances": table("SELECT kind, fields, confidence, rationale, hits FROM clearances "
-                                "WHERE source <> 'baseline' ORDER BY at"),
-            "baseline_by_kind": table("SELECT kind, count(*) AS identities FROM clearances "
-                                      "WHERE source = 'baseline' GROUP BY kind ORDER BY 2 DESC"),
+            "clearances": table("SELECT kind, fields, confidence, rationale, hits FROM clearances ORDER BY at"),
+            "baseline_by_kind": table("SELECT kind, count(*) AS identities FROM baseline "
+                                      "GROUP BY kind ORDER BY 2 DESC"),
             "actions": actions,
         },
         "db": dump_database(store.db),

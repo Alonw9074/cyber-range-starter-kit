@@ -2,9 +2,9 @@
 Standard library only, one file.
 
 What this adds to the skeleton: every judgment the model makes is kept in a small SQLite
-database (clearances + blacklist, the idea behind the Investigator tool's cleared store), and
-the database is asked before the model is. See CACHE_IDEA.md and the "judgment cache" section
-below. Detection (`gather_evidence`) is still empty — that part is not built yet.
+database (clearances + blacklist), and the database is asked before the model is. The
+verdicts are saved in a file, so the next run starts with them. See CACHE_IDEA.md and the
+"judgment cache" section below. Detection (`gather_evidence`) is still empty — that part is not built yet.
 
 The skeleton's own notes follow.
 
@@ -43,16 +43,19 @@ from starter_kit.client import RangeClient, RangeError
 
 
 # -- judgment cache (the "test_db_idea" experiment) --------------------------------------
-# Ported from the Investigator tool's Cleared store / Blacklist: every judgment is kept in a
-# small database, keyed by WHAT the activity is rather than where or when it was seen, and the
-# database is asked before the model is. The model is only paid for something new.
+# Every judgment is kept in a small database, keyed by WHAT the activity is rather than where
+# or when it was seen, and the database is asked before the model is. The model is only paid
+# for something new.
 #
-#   evidence item --> identity --> already handled here?      -> skip
-#                                  known bad (confident)?      -> act on the new sighting
-#                                  cleared (baseline / benign)? -> drop
-#                                  otherwise                    -> ask the model, keep its verdict
+#   evidence item --> identity --> already handled in this run?  -> skip
+#                                  normal in this range's baseline? -> drop
+#                                  known bad (confident)?         -> act on the new sighting
+#                                  cleared by an earlier verdict? -> drop
+#                                  otherwise                      -> ask the model, keep its verdict
 #
 # Standard library only (sqlite3), so it still ships as one agent.py.
+
+DEFAULT_CACHE_DB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "judgment_cache.db")
 
 CLEAR_THRESHOLD = 0.8   # a benign verdict at least this sure becomes a clearance
 ACT_THRESHOLD = 0.7     # a non-benign verdict at least this sure is "known bad"
@@ -103,48 +106,69 @@ def evidence(kind, identity, target="", revision="", **details):
 
 
 class JudgmentStore:
-    """Clearances, a blacklist, the sightings already handled, and the actions already taken.
+    """The model's verdicts, saved between runs, plus what belongs to one run only.
 
-    path=":memory:" lives and dies with the process — right for the eval, where each run is a
-    fresh range. A file path survives a restart of the agent DURING one run; never reuse a file
-    after reset(): the actions it remembers were taken in a world that no longer exists.
+    Saved in ``path`` (a file; ":memory:" saves nothing): the tables ``clearances`` and
+    ``blacklist``. A verdict is about WHAT an activity is, so the next run starts with it.
+
+    Held in memory and gone when the agent stops: ``baseline`` (what is normal in THIS range),
+    ``sightings`` (what was already dealt with) and ``actions`` (what was already sent). They
+    describe one world. After reset() every host is as it was, so every action has to be sent
+    again; and two agents that share one file must not see each other's actions.
     """
 
     def __init__(self, path=":memory:", clear_threshold=CLEAR_THRESHOLD, act_threshold=ACT_THRESHOLD):
         self.clear_threshold = clear_threshold
         self.act_threshold = act_threshold
+        self.path = path
         self.db = sqlite3.connect(path)
-        self.db.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS clearances (
-                identity TEXT PRIMARY KEY, kind TEXT, fields TEXT, confidence REAL,
-                rationale TEXT, source TEXT, at REAL, hits INTEGER DEFAULT 0);
-            CREATE TABLE IF NOT EXISTS blacklist (
-                identity TEXT PRIMARY KEY, kind TEXT, fields TEXT, label TEXT, confidence REAL,
-                rationale TEXT, source TEXT, at REAL, hits INTEGER DEFAULT 0);
-            CREATE TABLE IF NOT EXISTS sightings (
-                id TEXT PRIMARY KEY, identity TEXT, target TEXT, attempts INTEGER DEFAULT 0,
-                handled INTEGER DEFAULT 0, outcome TEXT, at REAL);
-            CREATE TABLE IF NOT EXISTS actions (
-                action TEXT, args TEXT, result TEXT, at REAL, PRIMARY KEY (action, args));
-            """
-        )
+        try:
+            self.db.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS clearances (
+                    identity TEXT PRIMARY KEY, kind TEXT, fields TEXT, confidence REAL,
+                    rationale TEXT, source TEXT, at REAL, hits INTEGER DEFAULT 0);
+                CREATE TABLE IF NOT EXISTS blacklist (
+                    identity TEXT PRIMARY KEY, kind TEXT, fields TEXT, label TEXT, confidence REAL,
+                    rationale TEXT, source TEXT, at REAL, hits INTEGER DEFAULT 0);
+                -- a file from the first layout also held one run's state: it must not come back
+                DROP TABLE IF EXISTS sightings;
+                DROP TABLE IF EXISTS actions;
+                DELETE FROM clearances WHERE source = 'baseline';
+                PRAGMA user_version = 2;      -- a real write: a read-only file fails here, not mid-run
+                ATTACH DATABASE ':memory:' AS run;
+                CREATE TABLE run.baseline (
+                    identity TEXT PRIMARY KEY, kind TEXT, fields TEXT, at REAL, hits INTEGER DEFAULT 0);
+                CREATE TABLE run.sightings (
+                    id TEXT PRIMARY KEY, identity TEXT, target TEXT, attempts INTEGER DEFAULT 0,
+                    handled INTEGER DEFAULT 0, outcome TEXT, at REAL);
+                CREATE TABLE run.actions (
+                    action TEXT, args TEXT, result TEXT, at REAL, PRIMARY KEY (action, args));
+                """
+            )
+        except Exception:
+            self.db.close()
+            raise
         self.counts = {"asked": 0, "known_bad": 0, "cleared": 0, "skipped": 0}
+
+    def kept(self):
+        """How many verdicts the file already holds: (cleared, judged bad)."""
+        return tuple(self.db.execute("SELECT count(*) FROM %s" % t).fetchone()[0]
+                     for t in ("clearances", "blacklist"))
 
     # -- writing judgments -------------------------------------------------------------
     def learn_baseline(self, items):
         """Clear everything in ``items`` at no model cost: it was there on a normal day.
 
-        Returns how many identities were new to the cache. A baseline clearance is never
-        overwritten by the model, because the model is never asked about it."""
+        Returns how many identities were new. The baseline is for this run only (it is not
+        saved), and it outranks a verdict from an earlier run: what this range does every
+        day is normal here, whatever it meant somewhere else."""
         added = 0
         for item in items:
             key = identity_key(item["kind"], item["identity"])
             cur = self.db.execute(
-                "INSERT OR IGNORE INTO clearances (identity, kind, fields, confidence, rationale, source, at) "
-                "VALUES (?,?,?,?,?,?,?)",
-                (key, item["kind"], json.dumps(item["identity"], sort_keys=True), 1.0,
-                 "seen in the baseline", "baseline", time.time()))
+                "INSERT OR IGNORE INTO baseline (identity, kind, fields, at) VALUES (?,?,?,?)",
+                (key, item["kind"], json.dumps(item["identity"], sort_keys=True), time.time()))
             added += cur.rowcount
         self.db.commit()
         return added
@@ -162,7 +186,7 @@ class JudgmentStore:
         fields = json.dumps(item["identity"], sort_keys=True)
         now = time.time()
         if label in BAD_LABELS:
-            self.db.execute("DELETE FROM clearances WHERE identity = ? AND source <> 'baseline'", (key,))
+            self.db.execute("DELETE FROM clearances WHERE identity = ?", (key,))
             changed = self.db.execute(
                 "UPDATE blacklist SET label = ?, confidence = ?, rationale = ?, source = ?, at = ? "
                 "WHERE identity = ?", (label, confidence, rationale, source, now, key)).rowcount
@@ -176,7 +200,7 @@ class JudgmentStore:
             if confidence >= self.clear_threshold:
                 self.db.execute(
                     "UPDATE clearances SET confidence = ?, rationale = ?, at = ? "
-                    "WHERE identity = ? AND source <> 'baseline'", (confidence, rationale, now, key))
+                    "WHERE identity = ?", (confidence, rationale, now, key))
                 self.db.execute(
                     "INSERT OR IGNORE INTO clearances (identity, kind, fields, confidence, rationale, source, at) "
                     "VALUES (?,?,?,?,?,?,?)",
@@ -232,6 +256,11 @@ class JudgmentStore:
                 plan["skipped"] += 1
                 plan["fates"][item["id"]] = "skipped"
                 continue
+            if self.db.execute("SELECT 1 FROM baseline WHERE identity = ?", (key,)).fetchone() is not None:
+                self.db.execute("UPDATE baseline SET hits = hits + 1 WHERE identity = ?", (key,))
+                plan["cleared"] += 1
+                plan["fates"][item["id"]] = "cleared_baseline"
+                continue
             bad = self.db.execute(
                 "SELECT label, confidence, rationale FROM blacklist WHERE identity = ?", (key,)).fetchone()
             if bad is not None and bad[1] >= self.act_threshold:
@@ -241,11 +270,10 @@ class JudgmentStore:
                 plan["known_bad"].append(known)
                 plan["fates"][item["id"]] = "known_bad"
                 continue
-            clear = self.db.execute("SELECT source FROM clearances WHERE identity = ?", (key,)).fetchone()
-            if clear is not None:
+            if self.db.execute("SELECT 1 FROM clearances WHERE identity = ?", (key,)).fetchone() is not None:
                 self.db.execute("UPDATE clearances SET hits = hits + 1 WHERE identity = ?", (key,))
                 plan["cleared"] += 1
-                plan["fates"][item["id"]] = "cleared_baseline" if clear[0] == "baseline" else "cleared_verdict"
+                plan["fates"][item["id"]] = "cleared_verdict"
                 continue
             if key in asking:
                 plan["waiting"].append(item)
@@ -286,8 +314,27 @@ class JudgmentStore:
 
     def summary(self):
         size = {t: self.db.execute("SELECT count(*) FROM %s" % t).fetchone()[0]
-                for t in ("clearances", "blacklist", "actions")}
+                for t in ("baseline", "clearances", "blacklist", "actions")}
         return dict(self.counts, **size)
+
+
+def open_store(path, say=print):
+    """Open the cache file and say what it already knows.
+
+    If the file cannot be used (a folder that cannot be written, a damaged file), the agent
+    carries on with a cache in memory: the run must never die for the sake of the cache."""
+    try:
+        store = JudgmentStore(path)
+    except (sqlite3.Error, OSError) as e:
+        say("[cache] cannot use %s (%s): keeping this run's verdicts in memory only" % (path, e))
+        return JudgmentStore(":memory:")
+    if path == ":memory:":
+        say("[cache] in memory: verdicts are not saved for the next run")
+    else:
+        cleared, bad = store.kept()
+        say("[cache] %s: %d verdict(s) kept from earlier runs (%d cleared, %d judged bad)"
+            % (path, cleared + bad, cleared, bad))
+    return store
 
 
 def load_dotenv():
@@ -587,10 +634,9 @@ def main():
     p.add_argument("--model", default="claude-haiku-5-5", help="Anthropic model")
     p.add_argument("--interval", type=float, default=5)
     p.add_argument("--iterations", type=int, default=0, help="0 = until you stop it")
-    p.add_argument("--cache-db", default=":memory:",
-                   help="where the judgment cache lives. Default: in memory, gone when the agent "
-                        "stops. A file path lets a restarted agent carry on within the SAME run; "
-                        "delete it after every reset()")
+    p.add_argument("--cache-db", default=DEFAULT_CACHE_DB,
+                   help="file that keeps the model's verdicts between runs (default: "
+                        "judgment_cache.db next to agent.py). ':memory:' saves nothing")
     # parse_known_args (not parse_args) so an unexpected flag the harness adds never CRASHES the
     # agent on startup -- a crash is silently scored as a loss. Unknown flags are ignored, noted.
     args, unknown = p.parse_known_args()
@@ -604,14 +650,19 @@ def main():
     if not anth:
         raise SystemExit("set ANTHROPIC_API_KEY to run the AI agent")
     print(f"[brain] Anthropic API model={args.model}")
-    store = JudgmentStore(args.cache_db)
+
+    def begin(path):
+        opened = open_store(path)
+        try:
+            known = opened.learn_baseline(gather_baseline(client))
+            if known:
+                print(f"[cache] {known} baseline identities cleared before the first round")
+        except RangeError as e:
+            print(f"[cache] baseline not learned: {e}")
+        return opened
+
+    store = begin(args.cache_db)
     decide = lambda plan: decide_anthropic(anth, args.model, plan, client, print, store)
-    try:
-        known = store.learn_baseline(gather_baseline(client))
-        if known:
-            print(f"[cache] {known} baseline identities cleared before the first round")
-    except RangeError as e:
-        print(f"[cache] baseline not learned: {e}")
 
     n = 0
     while args.iterations == 0 or n < args.iterations:
@@ -652,6 +703,15 @@ def main():
                           "token; run-end can't be detected (and you can't start/stop/reset). Fix --token.")
         except RangeError as e:
             print(f"round {n}: {e}")
+        except sqlite3.Error as e:
+            # The cache file stopped working mid-run (disk full, locked, removed). Losing the
+            # saved verdicts costs model calls; crashing costs the run. Carry on in memory.
+            print(f"round {n}: cache file failed ({e}) — carrying on with a cache in memory")
+            try:
+                store.close()
+            except sqlite3.Error:
+                pass
+            store = begin(":memory:")
         # Floor the loop at 0.5s so --interval 0 can't BUSY-LOOP: each round opens a fresh
         # connection, and with no pause (esp. several agents in parallel) that exhausts the host's
         # ephemeral ports (errno 49) and takes the whole eval down. 0.5s is still ~2 rounds/sec.

@@ -123,14 +123,18 @@ class StoreTests(unittest.TestCase):
         plan = self.store.resolve([evidence("ioc", {"value": "cdn.example.com"}, revision=3)])
         self.assertEqual(len(plan["known_bad"]), 1)
 
-    def test_baseline_is_cleared_for_free_and_never_overwritten(self):
+    def test_baseline_is_cleared_for_free(self):
         added = self.store.learn_baseline([evidence("process", CALC), evidence("process", CALC, target="X")])
         self.assertEqual(added, 1)
-        live = evidence("process", CALC, target="WKS09")
-        self.assertEqual(self.store.resolve([live])["cleared"], 1)
-        self.store.record_verdict(live, "benign", 0.99, "model agrees")
-        row = self.store.db.execute("SELECT source, rationale FROM clearances").fetchone()
-        self.assertEqual(row, ("baseline", "seen in the baseline"))
+        plan = self.store.resolve([evidence("process", CALC, target="WKS09")])
+        self.assertEqual((plan["cleared"], plan["new"]), (1, []))
+        self.assertEqual(self.store.summary()["clearances"], 0)     # not a verdict: nothing to save
+
+    def test_this_ranges_baseline_outranks_a_bad_verdict_from_an_earlier_run(self):
+        self.store.record_verdict(evidence("process", CALC, target="OLD"), "malicious", 0.9, "another range")
+        self.store.learn_baseline([evidence("process", CALC)])
+        plan = self.store.resolve([evidence("process", CALC, target="WKS09")])
+        self.assertEqual((plan["cleared"], plan["known_bad"]), (1, []))
 
     def test_an_item_the_model_ignores_is_parked_after_two_tries(self):
         item = evidence("process", PROC, target="WKS01")
@@ -143,18 +147,58 @@ class StoreTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.record_verdict(evidence("process", PROC), "evil", 0.9, "x")
 
-    def test_a_file_cache_survives_a_restart(self):
+    def test_verdicts_are_saved_between_runs_and_one_runs_state_is_not(self):
         path = os.path.join(tempfile.mkdtemp(), "cache.db")
         first = JudgmentStore(path)
-        item = evidence("process", PROC, target="WKS01")
-        first.record_verdict(item, "malicious", 0.9, "dumper")
+        bad = evidence("process", PROC, target="WKS01")
+        fine = evidence("ioc", {"value": "cdn.example.com"})
+        normal = evidence("process", CALC, target="WKS01")
+        first.record_verdict(bad, "malicious", 0.9, "dumper")
+        first.record_verdict(fine, "benign", 0.9, "cdn")
+        first.learn_baseline([normal])
         first.record_action("kill_process", {"host": "WKS01", "pid": 7}, {"ok": True})
         first.close()
         second = JudgmentStore(path)
-        self.assertEqual(second.resolve([item])["skipped"], 1)
-        self.assertEqual(len(second.resolve([evidence("process", PROC, target="WKS02")])["known_bad"]), 1)
-        self.assertEqual(second.action_done("kill_process", {"host": "WKS01", "pid": 7}), {"ok": True})
-        second.close()
+        self.addCleanup(second.close)
+        self.assertEqual(second.kept(), (1, 1))
+        plan = second.resolve([bad, fine, normal])
+        self.assertEqual([i["id"] for i in plan["known_bad"]], [bad["id"]])   # same place, new run: act again
+        self.assertEqual(plan["cleared"], 1)                                  # the benign verdict was kept
+        self.assertEqual(plan["new"], [normal])                               # the old baseline was not
+        self.assertIsNone(second.action_done("kill_process", {"host": "WKS01", "pid": 7}))
+
+    def test_a_file_from_the_first_layout_loses_its_run_state(self):
+        import sqlite3
+        path = os.path.join(tempfile.mkdtemp(), "cache.db")
+        old = sqlite3.connect(path)
+        old.executescript("""
+            CREATE TABLE clearances (identity TEXT PRIMARY KEY, kind TEXT, fields TEXT, confidence REAL,
+                rationale TEXT, source TEXT, at REAL, hits INTEGER DEFAULT 0);
+            CREATE TABLE sightings (id TEXT PRIMARY KEY, identity TEXT, target TEXT, attempts INTEGER DEFAULT 0,
+                handled INTEGER DEFAULT 0, outcome TEXT, at REAL);
+            CREATE TABLE actions (action TEXT, args TEXT, result TEXT, at REAL, PRIMARY KEY (action, args));
+            INSERT INTO clearances VALUES ('k1', 'process', '{}', 1.0, 'seen in the baseline', 'baseline', 0, 0);
+            INSERT INTO clearances VALUES ('k2', 'ioc', '{}', 0.9, 'cdn', 'model', 0, 0);
+            INSERT INTO actions VALUES ('isolate', '{"host": "wks01"}', '{"ok": true}', 0);
+        """)
+        old.close()
+        store = JudgmentStore(path)
+        self.addCleanup(store.close)
+        self.assertEqual(store.kept(), (1, 0))
+        self.assertIsNone(store.action_done("isolate", {"host": "WKS01"}))
+
+    def test_an_unusable_file_falls_back_to_memory(self):
+        folder = tempfile.mkdtemp()
+        damaged = os.path.join(folder, "damaged.db")
+        with open(damaged, "wb") as f:
+            f.write(b"this is not a database" * 100)
+        for path in (damaged, os.path.join(folder, "no", "such", "folder", "cache.db")):
+            said = []
+            store = agent.open_store(path, said.append)
+            self.addCleanup(store.close)
+            self.assertEqual(store.path, ":memory:")
+            self.assertIn("in memory only", said[0])
+            store.record_verdict(evidence("process", PROC), "malicious", 0.9, "still works")
 
 
 class ActionLedgerTests(unittest.TestCase):
@@ -297,7 +341,8 @@ class DecisionTests(unittest.TestCase):
 class LoopTests(unittest.TestCase):
     """main() end to end against a fake range and a fake model."""
 
-    def test_the_loop_learns_the_baseline_asks_once_and_stops_when_the_run_ends(self):
+    def run_agent(self, model, cache):
+        """One whole run of main(): three rounds, the same two things seen every round."""
         bad = evidence("process", PROC, target="WKS01", pid=7)
         normal = evidence("process", CALC, target="WKS01", pid=8)
 
@@ -321,7 +366,6 @@ class LoopTests(unittest.TestCase):
                 return {}
 
         made = []
-        model = FakeModel([verdict(bad, "malicious"), ("kill_process", {"host": "WKS01", "pid": 7})])
         saved = {name: getattr(agent, name) for name in
                  ("RangeClient", "_post", "gather_evidence", "gather_baseline", "load_dotenv")}
         for name, value in saved.items():
@@ -333,7 +377,7 @@ class LoopTests(unittest.TestCase):
         agent.load_dotenv = lambda: None
         argv, key = sys.argv, os.environ.get("ANTHROPIC_API_KEY")
         sys.argv = ["agent.py", "--api", "http://localhost:1", "--api-key", "k", "--interval", "0.5",
-                    "--surprise-flag", "x"]
+                    "--cache-db", cache, "--surprise-flag", "x"]
         os.environ["ANTHROPIC_API_KEY"] = "test-key"
         try:
             agent.main()
@@ -344,9 +388,27 @@ class LoopTests(unittest.TestCase):
             else:
                 os.environ["ANTHROPIC_API_KEY"] = key
         self.assertEqual(Range.rounds, 3)                          # three rounds, then the run ended
+        return made[0]
+
+    BAD = evidence("process", PROC, target="WKS01", pid=7)
+    KILL = ("kill_process", {"host": "WKS01", "pid": 7})
+
+    def test_the_loop_learns_the_baseline_asks_once_and_stops_when_the_run_ends(self):
+        model = FakeModel([verdict(self.BAD, "malicious"), self.KILL])
+        client = self.run_agent(model, ":memory:")
         self.assertEqual(len(model.requests), 2)                   # one decision in all three rounds
         self.assertNotIn("calc.exe", model.requests[0]["messages"][0]["content"])   # baseline never sent
-        self.assertEqual(made[0].sent, [("kill_process", "WKS01", 7)])
+        self.assertEqual(client.sent, [("kill_process", "WKS01", 7)])
+
+    def test_the_next_run_starts_with_the_verdicts_of_the_last_one(self):
+        cache = os.path.join(tempfile.mkdtemp(), "judgment_cache.db")
+        self.run_agent(FakeModel([verdict(self.BAD, "malicious"), self.KILL]), cache)
+        second = FakeModel([self.KILL])                            # no verdict offered: none is asked for
+        client = self.run_agent(second, cache)
+        question = second.requests[0]["messages"][0]["content"]
+        self.assertIn("KNOWN BAD (", question)
+        self.assertNotIn("NEW (", question)
+        self.assertEqual(client.sent, [("kill_process", "WKS01", 7)])   # a new run: the action is sent again
 
 
 class Python39Tests(unittest.TestCase):
