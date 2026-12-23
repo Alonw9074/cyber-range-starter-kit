@@ -78,7 +78,7 @@ SYSTEM = (
     "EVIDENCE FORMAT. Each item has a `type`, the `reasons` it was raised, and `actions`: ready-made "
     "tool calls whose arguments (host, artifact_id, pid, domain, ioc, user) were taken from the logs.\n"
     "- compromised_host: at least two independent signals agree on this host. It has already been "
-    "evicted automatically (isolated if a workstation, processes killed, persistence removed, the "
+    "evicted automatically (isolated where needed, processes killed, persistence removed, the "
     "accounts used to get in reset); you decide the follow-up listed.\n"
     "- domain_squatting: a looked-up domain imitates a domain this network really uses.\n"
     "- random_domain: a compromised host looked up a machine-generated name.\n"
@@ -153,10 +153,11 @@ def refusal(client, name, args):
         return "shutting everything down is never allowed"
     if name == "isolate":
         target = str(args.get("host", "")).lower()
-        role = next((h.get("role") for h in client.hosts()
-                     if target in (str(h["id"]).lower(), str(h.get("hostname")).lower())), None)
-        if role != "workstation":
-            return f"only workstations may be isolated (role: {role})"
+        host = next((h for h in client.hosts()
+                     if target in (str(h["id"]).lower(), str(h.get("hostname")).lower())), {})
+        # a server only when the detection code itself decided to (see _cut_off); never the DC
+        if host.get("role") != "workstation" and host.get("id") not in STATE.get("cut", ()):
+            return f"only workstations may be isolated (role: {host.get('role')})"
     return ""
 
 
@@ -221,7 +222,17 @@ DROPPED_PROGRAM = re.compile(
 ADMIN_PORTS = {"22", "135", "139", "445", "3389", "5985", "5986"}
 
 # A web or database server process does not start a shell here: when one does, it is a web shell.
-SERVER_APPS = {"w3wp.exe", "sqlservr.exe", "httpd.exe", "nginx.exe", "tomcat9.exe"}
+SERVER_APPS = {"w3wp.exe", "sqlservr.exe", "httpd.exe", "nginx.exe", "tomcat9.exe", "php-cgi.exe"}
+# Lessons from docs/attacks/attacker-capabilities.md (branch capit), 12 recorded attacks:
+# every one fetched its second stage with this browser name and from this path, unseen in normal logs.
+STAGE2_AGENT = "MSIE 7.0"
+STAGE2_PATH = "/update/stage2.bin"
+CHAIN_WINDOW = 300          # seconds between a document's script and the autostart entry it writes
+# Signs that the attacker broke into a server or works from it. It searched for administrators from
+# its first machine every time, and took the domain controller about 20 s after entering a web server.
+BASE_SIGNS = {"implant spawned shell", "group enumeration", "source of lateral movement", "spreading"}
+ENTRY_SIGNS = {"web shell", "second stage", "password theft", "process injection"}
+FOLLOW_UP_EVERY = 10        # seconds between the slower checks: they must not delay the next look
 # The only programs that read lsass memory on normal days.
 NORMAL_LSASS_READERS = {"msmpeng.exe", "werfault.exe", "rundll32.exe"}
 
@@ -390,6 +401,7 @@ def _refresh(client, st):
                 st["tasks"] = {r["_id"] for r in rows}
             elif job[1] not in QUIET_TRIGGERS:
                 due = True
+        st["rows"]["stage2"] = _fetch(client, "network", since=st["live"], contains=STAGE2_AGENT)
         if not due:
             return
         locked = pool.submit(client.logs, "sysmon", event_id=11, contains=".LOCKED",
@@ -496,7 +508,13 @@ def _suspect_hosts(client, st):
         if _is_external(r.get("destination_ip")) and _base(r.get("image")) not in BROWSERS:
             outside[(r["host"], r.get("process_id"))] = r["destination_ip"]
 
-    for r in rows.get(1, []):
+    planted = defaultdict(list)         # (host, user) -> times that user wrote a Run key there
+    for r in rows.get(13, []):
+        if _entry_name(r) and _is_person(r.get("user")):
+            planted[(r["host"], _short(r["user"]))].append(_seconds(r))
+
+    spawned = defaultdict(set)          # host -> pids of attacker code seen so far
+    for r in sorted(rows.get(1, []), key=_seconds):
         host_id, when = _host_id(st, r["host"]), _seconds(r)
         image, parent = r.get("image"), r.get("parent_image")
         pid = r.get("process_id")
@@ -532,6 +550,12 @@ def _suspect_hosts(client, st):
                 hosts[host_id].since = min(hosts[host_id].since or when, when)
                 if payload:
                     hosts[host_id].payloads.add(re.sub(r"\\+", r"\\", payload.group(1)).lower())
+        if _base(image) == "svchost.exe" and parent and _base(parent) != "services.exe":
+            # Windows starts svchost only from services.exe: this one is there to hide code in
+            hosts[host_id].add("process injection", 4, f"{_base(parent)} started a fake svchost.exe")
+            hosts[host_id].certain = bad = True
+        # what attacker code starts is attacker code: killing only the first process is not enough
+        bad = bad or r.get("parent_process_id") in spawned[r["host"]]
         calls_out = outside.get((r["host"], pid))
         if _base(parent) in OFFICE and (calls_out or _base(image) in SCRIPT_HOSTS):
             # scripts are common in the baseline, so weak unless the same process also calls out
@@ -539,11 +563,17 @@ def _suspect_hosts(client, st):
                                f"{_base(parent)} started {_base(image)}"
                                + (f", which connected to {calls_out}" if calls_out else ""))
             bad = bad or bool(calls_out)
+            # a document's script followed at once by a new autostart entry is an infection
+            if any(abs(t - when) <= CHAIN_WINDOW for t in planted[(r["host"], _short(r.get("user")))]):
+                hosts[host_id].add("infection chain", 3, f"{_base(parent)} started {_base(image)} just "
+                                                         "as the same user wrote an autostart entry")
+                bad = True
         if _user_writable(image) and any(0 <= when - b <= BOOT_WINDOW for b in boots[host_id]):
             hosts[host_id].add("started at boot", 2, f"{image} started just after boot")
             bad = True
         if bad:
             hosts[host_id].pids[pid] = when
+            spawned[r["host"]].add(pid)
             if _is_person(r.get("user")):
                 hosts[host_id].users.add(r["user"])
 
@@ -556,6 +586,16 @@ def _suspect_hosts(client, st):
                     and str(r.get("granted_access", "")).lower() != "0x1000":
                 host.add("unusual lsass read", 3,
                          f"{_base(r['source_image'])} read lsass memory, which it never normally does")
+            if _base(r.get("source_image")) == "svchost.exe":
+                host.add("password theft", 4, "svchost.exe read lsass memory")
+                host.certain = True
+
+    for r in rows.get("stage2", []):
+        source = _host_id(st, r.get("id.orig_h"))
+        if source and (STAGE2_AGENT in str(r.get("user_agent")) or r.get("uri") == STAGE2_PATH):
+            hosts[source].add("second stage", 4,
+                              f"downloaded {r.get('host_header')}{r.get('uri')} as the attacker's tool does")
+            hosts[source].certain = True
 
     # Discovery: one machine listing administrators across the network
     sweep = defaultdict(set)
@@ -590,6 +630,13 @@ def _suspect_hosts(client, st):
             hosts[source].add("source of lateral movement", 3,
                               f"used {r['target_user']} to run code on {host_id}")
     hosts.pop(None, None)
+    # The attacker reuses one autostart name on every machine: once it is known from a confirmed
+    # host, anyone writing it elsewhere is the same attacker. Writes only: inventories hold decoys.
+    known = {entry for h in hosts.values() if h.confirmed for entry in h.entries}
+    for host_id, h in hosts.items():
+        if not h.confirmed and known & set(h.entries):
+            h.add("known attacker entry", 4, "wrote the autostart name used on a compromised host")
+            h.certain = True
     return hosts
 
 
@@ -904,6 +951,21 @@ def _web_attackers(client, st, host_id, since):
     return st[("web", host_id)]
 
 
+def _cut_off(st, host_id, host):
+    """Should this confirmed host be isolated? Workstations always. A server where the attacker broke
+    in or works from; one it merely reached is cleaned. The domain controller never."""
+    info = st["hosts"].get(host_id, {})
+    role = str(info.get("role") or "").lower()
+    if role != "workstation":
+        signs = set(host.signals)
+        if "server" not in role or str(host_id).upper().startswith("DC") \
+                or not signs & (BASE_SIGNS | ENTRY_SIGNS) \
+                or ("remote execution" in signs and not signs & BASE_SIGNS):
+            return False
+    st.setdefault("cut", set()).add(host_id)
+    return True
+
+
 def _urgent(client, st, suspects, offered):
     """Evict every confirmed host. Certain and time-critical, so act_now() runs these directly."""
     items = []
@@ -915,7 +977,7 @@ def _urgent(client, st, suspects, offered):
                           + "; ".join(reason for _, reason in host.signals.values()))
             continue
         actions = []
-        if info.get("role") == "workstation":
+        if _cut_off(st, host_id, host):
             actions.append(("isolate", {"host": host_id}, ONCE))        # cuts the attacker off now
         actions += [("kill_process", {"host": host_id, "pid": int(pid)}, when)
                     for pid, when in sorted(host.pids.items()) if pid]
@@ -1017,6 +1079,10 @@ def gather_evidence(client):
     if urgent:
         _ransomware_warnings(st)
         return urgent
+    infected = {host_id for host_id, h in suspects.items() if h.confirmed}
+    if infected == st.get("followed") and time.time() - st.get("followed_at", 0) < FOLLOW_UP_EVERY:
+        return []
+    st["followed"], st["followed_at"] = infected, time.time()
     attacks = _domain_attacks(client, st, suspects)
     _ransomware_warnings(st)
     squats, blocks = _destinations(client, st, suspects)
@@ -1115,7 +1181,7 @@ def main():
                    help="team key (x-team-key) — only if your range is configured with per-team keys "
                         "(e.g. the scored eval); normally leave unset and use --token")
     p.add_argument("--model", default="claude-haiku-5-5", help="Anthropic model")
-    p.add_argument("--interval", type=float, default=1)
+    p.add_argument("--interval", type=float, default=0.5)
     p.add_argument("--iterations", type=int, default=0, help="0 = until you stop it")
     # parse_known_args (not parse_args) so an unexpected flag the harness adds never CRASHES the
     # agent on startup -- a crash is silently scored as a loss. Unknown flags are ignored, noted.
