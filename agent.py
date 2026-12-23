@@ -159,7 +159,7 @@ def refusal(client, name, args):
                      if target in (str(h["id"]).lower(), str(h.get("hostname")).lower())), {})
         # a server only when the detection code itself decided to, see _cut_off()
         if host.get("role") != "workstation" and not (
-                _is_server(host) and host["id"] in STATE.get("cut", ())):
+                (_is_server(host) or STATE.get("dc_cut")) and host["id"] in STATE.get("cut", ())):
             return f"only workstations may be isolated (role: {host.get('role')})"
     return ""
 
@@ -253,6 +253,10 @@ STAGE2_AGENT = "MSIE 7.0"
 # Seconds between evicting the attacker and resetting the accounts it used. Runs we had already won
 # went on for up to 6.4 seconds after the eviction, so a shorter wait would not avoid the resets.
 RESET_WAIT = 10
+# EXPERIMENT, off unless DC_LAST_RESORT=1 is set: once the attacker holds the domain controller and has
+# linked a group policy, isolate the domain controller instead of every other machine. Every run that
+# got that far was lost, with 25 to 37 points. Not yet known whether this scores better.
+DC_LAST_RESORT = os.environ.get("DC_LAST_RESORT") == "1"
 REWRITE_AFTER = 60          # log seconds: anything the attacker does later than this is a new step
 CHAIN_WINDOW = 300          # seconds between a document's script and the autostart entry it writes
 # Signs that the attacker is past its first step: too late to wait, isolate at once.
@@ -348,16 +352,15 @@ def mark_done(tool, args):
 
 # -- reading logs economically ---------------------------------------------------------
 def live_day(by_day):
-    """The day the attack runs on.
+    """The day the attack started: the day after the last full baseline day.
 
-    Right after a reset only the full baseline days exist, so the newest day is NOT the live one
-    yet: it is the day after. Taking the newest blindly makes normal logs look like the attack.
+    Right after a reset only the full baseline days exist, so the newest day is NOT the live one yet.
+    And an attack can run past midnight: then there are two short days, and taking the newest would
+    hide everything the attacker did on the first (practice run 22).
     """
-    newest = max(by_day)
-    earlier = [n for day, n in by_day.items() if day != newest]
-    if earlier and by_day[newest] < statistics.median(earlier) / 2:
-        return newest
-    return (datetime.strptime(newest, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
+    half = statistics.median(by_day.values()) / 2
+    last_full = max(day for day, n in by_day.items() if n >= half)
+    return (datetime.strptime(last_full, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
 
 
 def _state(client):
@@ -1024,7 +1027,20 @@ def _note(st, text):
         print("  [detect] " + text)
 
 
-def _rollout(client, st, offered):
+def _last_resort(st, hosts, suspects):
+    """Domain controllers to isolate instead of everything else, see DC_LAST_RESORT; [] if it is not time."""
+    is_dc = lambda h: str(h.get("role")).lower() == "dc"
+    hit = [h for h in hosts if h.get("encrypted")]
+    linked = any(str(r.get("attribute", "")).lower() == "gplink" for r in st["rows"].get(5136, []))
+    held = [h["id"] for h in hosts if is_dc(h) and h["id"] in suspects and suspects[h["id"]].confirmed]
+    if not DC_LAST_RESORT or not held or not (linked or hit) or not all(is_dc(h) for h in hit):
+        return []                       # also once another machine is hit: then isolate everything
+    st["cut"] |= set(held)              # lets refusal() accept them
+    st["dc_cut"] = True
+    return held
+
+
+def _rollout(client, st, offered, suspects):
     """Once encryption is really running, cut off every machine it has not reached yet.
 
     It hits one host at a time, the domain controller first, then the servers, then the workstations,
@@ -1035,6 +1051,11 @@ def _rollout(client, st, offered):
     """
     hosts = client.hosts()
     hit = [h["id"] for h in hosts if h.get("encrypted")]
+    last = _last_resort(st, hosts, suspects)
+    if last:
+        actions = _pending([("isolate", {"host": h}, ONCE) for h in last], offered)
+        return [{"type": "ransomware_rollout", "reasons": ["the ransomware spreads from a domain controller the "
+                 "attacker holds"], "actions": [dict(x, urgent=True) for x in actions]}] if actions else []
     if hit:
         why = f"{len(hit)} host(s) already encrypted"
     elif (st["rows"].get(5136) or st["rows"].get(5137)) and any(
@@ -1240,7 +1261,7 @@ def gather_evidence(client):
                     for host_id, h in suspects.items() if not h.confirmed for entry in h.entries)
     st["unsure"] = any(not h.confirmed and any(w >= 2 for w, _ in h.signals.values()) for h in suspects.values())
     st["waiting"] = False
-    urgent = _rollout(client, st, offered) + _urgent(client, st, suspects, offered)
+    urgent = _rollout(client, st, offered, suspects) + _urgent(client, st, suspects, offered)
     if urgent:
         _ransomware_warnings(st)
         return urgent
