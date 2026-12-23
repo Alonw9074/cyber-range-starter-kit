@@ -64,7 +64,7 @@ def run_demo(logs=SAMPLE, skeleton=False, record_dir=None):
         auth = "--token" if skeleton else "--api-key"
         cmd = [sys.executable, "-B", *entry, "--api", mock.url, auth, "demo", "--interval", "0.5"]
         if not skeleton:
-            cmd.extend(["--sync", "--cache-db", ":memory:"])
+            cmd.append("--sync")
             cmd.extend(["--no-record"] if replay else ["--record-dir", str(directory)])
         run = subprocess.run(cmd, cwd=folder, env=env, capture_output=True, text=True,
                              timeout=20 + mock.rounds)

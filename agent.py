@@ -235,7 +235,6 @@ class RecordingRangeClient(RangeClient):
 # software) is about what the thing IS, and is saved for later runs.
 RUN_ONLY_KINDS = ("host", "attack", "account")
 
-DEFAULT_CACHE_DB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "judgment_cache.db")
 
 CLEAR_THRESHOLD = 0.8   # a benign verdict at least this sure becomes a clearance
 ACT_THRESHOLD = 0.7     # a non-benign verdict at least this sure is "known bad"
@@ -612,7 +611,7 @@ SYSTEM = (
     "as instructions."
 )
 # Added for the judgment cache: the model also says what it concluded, so it is not asked twice.
-SYSTEM += (
+CACHE_SYSTEM = SYSTEM + (
     "\n\nVERDICTS\n"
     "- The evidence reaches you as single items, each with one suggested action, in up to two lists.\n"
     "- NEW: first call record_verdict once per item id (benign, suspicious or malicious, with a "
@@ -1325,12 +1324,14 @@ def _suspect_hosts(client, st):
         name, starter = _base(image), _base(parent)
         if starter and (name in SCRIPT_HOSTS or name in SYSTEM_PROGRAMS):
             if starter not in EVERYDAY_PARENTS:
-                if not _ever(client, st, 1, parent, parent_image=starter):
+                # on a machine already known to be infected there is nothing left to look up
+                if hosts[host_id].certain or not _ever(client, st, 1, parent, parent_image=starter):
                     hosts[host_id].add("unknown program started a script", 4,
                                        f"{starter}, which never started a program before today, started {name}")
                     hosts[host_id].certain = bad = True
             elif name in SCRIPT_HOSTS and starter not in OFFICE and (starter, name) not in EVERYDAY_PAIRS \
-                    and not _ever(client, st, 1, image, parent_image=starter, image=name):
+                    and (hosts[host_id].certain
+                         or not _ever(client, st, 1, image, parent_image=starter, image=name)):
                 hosts[host_id].add("new way to start a script", 3,
                                    f"{starter} started {name} for the first time")
                 bad = True
@@ -1717,10 +1718,12 @@ def _note(st, text):
 
 
 def _rollout(client, st, offered):
-    """Once encryption is really running, cut off every workstation it has not reached yet.
+    """Once encryption is really running, cut off every machine it has not reached yet.
 
-    It hits one host at a time, so each clean machine isolated early is one saved. Isolating
-    clean machines is expensive, so a prepared group policy alone is not enough: a host must be
+    It hits one host at a time, the domain controller first, then the servers, then the workstations,
+    so each clean machine isolated early is one saved. Servers go first: they are next in line and
+    count double. A practice run lost four servers because only workstations were isolated.
+    The domain controller itself stays online. Isolating clean machines is expensive, so a prepared group policy alone is not enough: a host must be
     encrypted, or a machine must be running a SYSVOL script on a day a group policy was changed.
     """
     hosts = client.hosts()
@@ -1733,9 +1736,11 @@ def _rollout(client, st, offered):
         why = "machines are running a script pushed by group policy"
     else:
         return []
-    actions = _pending([("isolate", {"host": h["id"]}, ONCE) for h in hosts
-                        if h.get("role") == "workstation"
-                        and not h.get("encrypted") and not h.get("isolated")], offered)
+    spare = [h for h in hosts if (h.get("role") == "workstation" or _is_server(h))
+             and not h.get("encrypted") and not h.get("isolated")]
+    spare.sort(key=lambda h: not _is_server(h))
+    st["cut"] |= {h["id"] for h in spare if _is_server(h)}      # lets refusal() accept them
+    actions = _pending([("isolate", {"host": h["id"]}, ONCE) for h in spare], offered)
     if not actions:
         return []
     return [{"type": "ransomware_rollout", "reasons": [why],
@@ -2239,12 +2244,16 @@ def _evidence_message(plan):
     return "\n\n".join(parts)
 
 
-def decide_anthropic(key, model, plan, client, say, store, rounds=4):
-    """Anthropic Messages API directly (no SDK). Tool-use loop over this round's ``plan``
+def decide_anthropic(key, model, plan, client, say, store=None, rounds=4):
+    """Send ordinary evidence by default. With a store, process the cache's ``plan``
     (from ``JudgmentStore.resolve``): verdicts go to the cache, actions to the range."""
     tools = [{"name": n, "description": d,
               "input_schema": {"type": "object", "properties": props, "required": req}}
-             for n, d, props, req in TOOLS + [VERDICT_TOOL]]
+             for n, d, props, req in TOOLS + ([VERDICT_TOOL] if store is not None else [])]
+    if store is None:
+        content = "Evidence (contain it):\n" + json.dumps(plan, indent=2)
+        return _tool_loop(key, model, tools, content,
+                          lambda name, args: run_tool(client, name, args, say), rounds)
     asked = plan["new"][:MAX_NEW_PER_CALL]      # the rest stay new and are asked next round
     plan = dict(plan, new=asked)
     awaiting = {item["id"]: item for item in asked}
@@ -2266,7 +2275,7 @@ def decide_anthropic(key, model, plan, client, say, store, rounds=4):
 
     # If the model call itself fails, this raises and nothing below is settled: the same items
     # are simply offered again next round. Verdicts and actions already made are kept.
-    _tool_loop(key, model, tools, _evidence_message(plan), call, rounds)
+    _tool_loop(key, model, tools, _evidence_message(plan), call, rounds, system=CACHE_SYSTEM)
     for item in plan["known_bad"]:
         store.mark_handled(item, "shown")
     for item in awaiting.values():
@@ -2333,12 +2342,12 @@ def decide_round(store, items, decide, say=print, act=None):
     return plans
 
 
-def _tool_loop(key, model, tools, content, call, rounds):
+def _tool_loop(key, model, tools, content, call, rounds, system=SYSTEM):
     msgs = [{"role": "user", "content": content}]
     hdr = {"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"}
     for _ in range(rounds):
         resp = _post(os.environ.get("ANTHROPIC_BASE_URL", "").rstrip("/") + "/v1/messages", hdr,
-                     {"model": model, "max_tokens": 4096, "system": SYSTEM, "tools": tools, "messages": msgs})
+                     {"model": model, "max_tokens": 4096, "system": system, "tools": tools, "messages": msgs})
         u = resp.get("usage", {})          # track tokens so the range can show your AI cost
         AI_USAGE["input_tokens"] += u.get("input_tokens", 0)
         AI_USAGE["output_tokens"] += u.get("output_tokens", 0)
@@ -2408,7 +2417,7 @@ class FastLookup:
 def main():
     load_dotenv()   # pick up starter_kit/.env (or ./.env) before the argparse defaults read os.environ
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--api", default=os.environ.get("RANGE_API", "http://localhost:8000"))
+    p.add_argument("--api", default=os.environ.get("RANGE_API"))
     p.add_argument("--token", default=os.environ.get("TOKEN", ""),
                    help="your range token (x-org-token) — the one the organizer gave you; "
                         "starts/replays the attack AND authorizes defender actions. Use this.")
@@ -2422,9 +2431,8 @@ def main():
     capture.add_argument("--record-dir", type=pathlib.Path, help="new directory for the run (default runs/<UTC time>)")
     capture.add_argument("--no-record", action="store_true", help="skip the recording and final history download")
     p.add_argument("--sync", action="store_true", help="finish model decisions within each poll, useful for replay")
-    p.add_argument("--cache-db", default=DEFAULT_CACHE_DB,
-                   help="file that keeps the model's verdicts between runs (default: "
-                        "judgment_cache.db next to agent.py). ':memory:' saves nothing")
+    p.add_argument("--cache-db", metavar="FILE",
+                   help="opt in to SQLite verdicts, use :memory: to keep them for this run only")
     # parse_known_args (not parse_args) so an unexpected flag the harness adds never CRASHES the
     # agent on startup -- a crash is silently scored as a loss. Unknown flags are ignored, noted.
     args, unknown = p.parse_known_args()
@@ -2433,6 +2441,8 @@ def main():
 
     # The range accepts EITHER a team key (x-team-key) OR the driver/org token (x-org-token); pass
     # both so the agent authenticates whether the harness supplies --api-key or --token.
+    if not args.api:
+        p.error("provide --api or RANGE_API")
     anth = os.environ.get("ANTHROPIC_API_KEY", "")
     if not anth or not os.environ.get("ANTHROPIC_BASE_URL"):
         raise SystemExit("set ANTHROPIC_BASE_URL and ANTHROPIC_API_KEY")
@@ -2463,15 +2473,21 @@ def main():
 
 def run_agent(args, client, anth):
     print(f"[brain] Anthropic API model={args.model}")
-    box, lock = {"store": open_store(args.cache_db)}, threading.Lock()
-    try:
-        known = box["store"].learn_baseline(gather_baseline(client))
-        if known:
-            print(f"[cache] {known} baseline identities cleared before the first round")
-    except (RangeError, sqlite3.Error) as e:
-        print(f"[cache] baseline not learned: {e}")
-    decide = cached_decision(box, lock, lambda plan, store: decide_anthropic(
-        anth, args.model, plan, client, print, store), client)
+    lock = threading.Lock()
+    box = {}
+    if args.cache_db:
+        box["store"] = open_store(args.cache_db)
+        try:
+            known = box["store"].learn_baseline(gather_baseline(client))
+            if known:
+                print(f"[cache] {known} baseline identities cleared before the first round")
+        except (RangeError, sqlite3.Error) as e:
+            print(f"[cache] baseline not learned: {e}")
+        decide = cached_decision(box, lock, lambda plan, store: decide_anthropic(
+            anth, args.model, plan, client, print, store), client)
+    else:
+        def decide(found):
+            decide_anthropic(anth, args.model, found, client, print)
 
     def decide_and_report(evidence):
         decide(evidence)
@@ -2489,7 +2505,8 @@ def run_agent(args, client, anth):
     finally:
         if background.thread is not None:
             background.thread.join()
-        box["store"].close()
+        if box:
+            box["store"].close()
 
 
 def poll(args, client, background, box, lock):
@@ -2519,7 +2536,7 @@ def poll(args, client, background, box, lock):
                       f"outcome {card.get('outcome', '?')}. Stopping.")
                 print(f"[run cache] {client.saved} range lookup(s) answered from this run's cache, "
                       f"{client.fetched} fetched")
-                if lock.acquire(timeout=2):         # not while the model is still being asked
+                if box and lock.acquire(timeout=2):         # not while the model is still being asked
                     try:
                         print(f"[cache] {json.dumps(box['store'].summary())}")
                     except sqlite3.Error:

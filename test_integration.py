@@ -79,3 +79,17 @@ class IntegrationTests(unittest.TestCase):
             self.assertTrue(all(a["ok"] and a["round"] == 1 for a in actions))
             self.assertTrue((self.path / "scorecard.json").is_file())
             self.assertFalse(server.decisions)
+
+    def test_rollout_prioritizes_servers_and_keeps_domain_controller_online(self):
+        with running_server() as server:
+            server.hosts = [
+                {"id": "WS", "role": "workstation"},
+                {"id": "DC", "role": "dc"},
+                {"id": "WEB", "role": "webserver"},
+                {"id": "HIT", "role": "workstation", "encrypted": True},
+                {"id": "CUT", "role": "fileserver", "isolated": True},
+            ]
+            state = {"cut": set(), "rows": {}}
+            items = agent._rollout(RangeClient(server.url, token="demo"), state, set())
+            self.assertEqual([a["args"]["host"] for a in items[0]["actions"]], ["WEB", "WS"])
+            self.assertEqual(state["cut"], {"WEB"})

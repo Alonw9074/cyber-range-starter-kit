@@ -1,4 +1,4 @@
-# Attacker steps extracted from 23 recorded runs: record _id, log time, host, step. Long commands are cut off.
+# Attacker steps extracted from 26 recorded runs: record _id, log time, host, step. Long commands are cut off.
 
 ## A1 (1307 log records that day)
    481789 11-12T00:00:00 WKS00 START OUTLOOK.EXE -> C:\Windows\System32\odbcconf.exe | odbcconf.exe /a {REGSVR C:\ProgramData\Microsoft\Windows\WER\Temp\svcexec69.rsp} | CORP\jsmith
@@ -143,7 +143,7 @@
 
 ## A6 (1547 log records that day)
    482113 11-12T00:00:00 SRV-WEB WEB 158.61.135.97 /app/api/import
-   482116 11-12T00:00:00 SRV-WEB START w3wp.exe -> C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe | powershell -NoLogo -NoProfile -Command "Get-ADGroupMember 'Domain Admins' | ForEach-Object { Get-ADUser $_ -Properties 
+   482116 11-12T00:00:00 SRV-WEB START w3wp.exe -> C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe | powershell -NoLogo -NoProfile -Command "Get-ADGroupMember 'Domain Admins' | ForEach-Object { Get-ADUser $_ -Properties
    482120 11-12T01:43:25 SRV-WEB HTTP login.microsoftonline.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
    482122 11-12T01:43:25 SRV-WEB RUNKEY \CloudOps\SecOpsPeriodicBackup = C:\ProgramData\Zoom\ZoomUpdate\ZoomUpdate.exe CORP\svc_web
    482123 11-12T01:43:25 SRV-WEB TASK \CloudOps\SecOpsPeriodicBackup C:\Program Files\Cisco\Secure Client\vpnagent.exe CORP\svc_web
@@ -192,7 +192,7 @@
 
 ## A7 (742 log records that day)
    482109 11-12T00:00:00 SRV-WEB WEB 148.91.13.165 /api/v1/attach
-   482112 11-12T00:00:00 SRV-WEB START w3wp.exe -> C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe | powershell -NoLogo -NoProfile -Command "Get-ADGroupMember 'Domain Admins' | ForEach-Object { Get-ADUser $_ -Properties 
+   482112 11-12T00:00:00 SRV-WEB START w3wp.exe -> C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe | powershell -NoLogo -NoProfile -Command "Get-ADGroupMember 'Domain Admins' | ForEach-Object { Get-ADUser $_ -Properties
    482116 11-12T02:07:20 SRV-WEB HTTP login.microsoftonline.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
    482118 11-12T02:07:20 SRV-WEB RUNKEY \SecOps\HelpdeskRollingReport = C:\ProgramData\Zoom\Update\ZoomUpdateTask.exe CORP\svc_web
    482119 11-12T02:07:20 SRV-WEB TASK \SecOps\HelpdeskRollingReport C:\Program Files (x86)\Dell\UpdateService\Service\DellUpdate.exe CORP\svc_web
@@ -422,3 +422,148 @@
    sweep 0
    logged-on accounts on SRV-WEB after the run: svc_appadmin, Administrator, svc_sqladmin
    scorecard: 0 passwords exposed; our actions: step 0 kill_process SRV-WEB; step 0 isolate SRV-WEB
+
+## L11 (547 log records that day; practice run, our agent started 25.5 s after the attack)
+   485165 11-12T00:00:00 WKS20 START WINWORD.EXE -> powershell.exe | powershell -NoLogo -NoProfile -Command "Start-Process -FilePath 'C:\ProgramData\Microsoft\EdgeUpdate\MicrosoftEdgeUpdateService.exe'" | CORP\jsmith pid 1178
+   485167 11-12T00:00:00 WKS20 NET svchost.exe 194.165.108.154 NT AUTHORITY\SYSTEM
+   485168 11-12T00:00:00 WKS20 RUNKEY s\CurrentVersion\Run\\IT\ScheduledInventoryDataOps = C:\ProgramData\Microsoft\EdgeUpdate\MicrosoftEdgeUpdateService.exe CORP\jsmith
+   485171 11-12T01:47:24 zeek-sensor HTTP WKS20 graph.microsoft.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   485173 11-12T01:47:24 WKS20 RUNKEY s\CurrentVersion\Run\\IT\ScheduledInventoryDataOps = C:\ProgramData\Microsoft\Windows\IT\ScheduledInventoryDataOps.exe CORP\jsmith
+   485174 11-12T01:47:24 WKS20 TASK \IT\ScheduledInventoryDataOps C:\Program Files\Google\Update\GoogleUpdate.exe CORP\jsmith
+   485187 11-12T03:18:35 WKS20 LSASS WerFault.exe
+   485189 11-12T03:18:35 WKS20 START services.exe -> powershell.exe | powershell -NoProfile -Command "foreach ($c in $targets) { Get-LocalGroupMember -Group 'Administrators' -ComputerName $c }" | CORP\jsmith pid 1558
+   485276 11-12T04:40:46 WKS17 TASK \IT\HealthCheck C:\Windows\System32\robocopy.exe C:\Users\tchen3\Documents \\fileserver\backup$ CORP\tchen3
+   485344 11-12T04:51:15 WKS03 START WmiPrvSE.exe -> ScheduledInventoryDataOps.exe | ScheduledInventoryDataOps.exe -svc | CORP\tchen2 pid 2530
+   485346 11-12T04:51:15 WKS03 RUNKEY s\CurrentVersion\Run\\IT\ScheduledInventoryDataOps = C:\ProgramData\Microsoft\Windows\IT\ScheduledInventoryDataOps.exe CORP\tchen2
+   485360 11-12T06:16:52 WKS03 LSASS svchost.exe
+   485362 11-12T07:08:06 WKS20 START explorer.exe -> powershell.exe | powershell -NoProfile -Command "foreach ($c in $targets) { Get-LocalGroupMember -Group 'Administrators' -ComputerName $c }" | CORP\jsmith pid 2930
+   485428 11-12T08:41:38 WKS11 START WmiPrvSE.exe -> ScheduledInventoryDataOps.exe | ScheduledInventoryDataOps.exe -svc | CORP\bwilson3 pid 3053
+   485430 11-12T08:41:38 WKS11 RUNKEY s\CurrentVersion\Run\\IT\ScheduledInventoryDataOps = C:\ProgramData\Microsoft\Windows\IT\ScheduledInventoryDataOps.exe CORP\bwilson3
+   485518 11-12T10:28:53 WKS11 LSASS svchost.exe
+   485520 11-12T11:26:23 WKS11 START explorer.exe -> powershell.exe | powershell -NoProfile -Command "foreach ($c in $targets) { Get-LocalGroupMember -Group 'Administrators' -ComputerName $c }" | CORP\bwilson3 pid 3939
+   485649 11-12T14:00:52 WKS10 TASK \User\WeeklyReport C:\Windows\System32\robocopy.exe C:\Users\svossen\Documents \\fileserver\backup$ CORP\svossen
+   485686 11-12T14:02:44 WKS03 NET svchost.exe 20.70.246.20 NT AUTHORITY\SYSTEM
+   sweep 91
+   logged-on accounts on WKS03 after the run:
+   logged-on accounts on WKS11 after the run: asmith3
+   logged-on accounts on WKS20 after the run: jdoe2
+   scorecard: evicted, 4 passwords exposed, 0 hosts encrypted, 13 effective and 2 off-target actions
+
+## L12 (698 log records that day; practice run, our agent started 43.9 s after the attack)
+   484855 11-12T00:00:00 WKS10 START OUTLOOK.EXE -> powershell.exe | powershell -NoLogo -NoProfile -Command "Start-Process -FilePath 'C:\ProgramData\Microsoft\EdgeUpdate\MicrosoftEdgeUpdateCore.exe'" | CORP\jsmith pid 2062
+   484857 11-12T00:00:00 WKS10 NET svchost.exe 193.42.78.9 NT AUTHORITY\SYSTEM
+   484858 11-12T00:00:00 WKS10 RUNKEY ws\CurrentVersion\Run\\CloudOps\ITSMDailyLicensing = C:\ProgramData\Microsoft\EdgeUpdate\MicrosoftEdgeUpdateCore.exe CORP\jsmith
+   484861 11-12T01:13:59 zeek-sensor HTTP WKS10 cdn.jsdelivr.net/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   484873 11-12T01:59:50 WKS10 RUNKEY ws\CurrentVersion\Run\\CloudOps\ITSMDailyLicensing = C:\ProgramData\Zoom\Update\ZoomUpdateTask.exe CORP\jsmith
+   484874 11-12T01:59:50 WKS10 TASK \CloudOps\ITSMDailyLicensing C:\Program Files\Zoom\bin\ZoomUpdate.exe CORP\jsmith
+   484875 11-12T01:59:50 WKS10 LSASS WerFault.exe
+   484879 11-12T03:19:05 WKS10 START services.exe -> powershell.exe | powershell -NoProfile -Command "foreach ($c in $targets) { Get-LocalGroupMember -Group 'Administrators' -ComputerName $c }" | CORP\jsmith pid 2442
+   484969 11-12T03:07:42 WKS22 TASK \IT\HealthCheck C:\Windows\System32\robocopy.exe C:\Users\bwilson\Documents \\fileserver\backup$ CORP\bwilson
+   485027 11-12T04:49:23 WKS20 START WmiPrvSE.exe -> ZoomUpdateTask.exe | ZoomUpdateTask.exe -svc | CORP\tchen2 pid 3588
+   485029 11-12T04:49:23 WKS20 RUNKEY ws\CurrentVersion\Run\\CloudOps\ITSMDailyLicensing = C:\ProgramData\Zoom\Update\ZoomUpdateTask.exe CORP\tchen2
+   485045 11-12T05:31:26 zeek-sensor HTTP WKS20 cdn.jsdelivr.net/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   485047 11-12T05:31:26 WKS20 LSASS WerFault.exe
+   485049 11-12T05:31:26 WKS20 RUNKEY ws\CurrentVersion\Run\\CloudOps\ITSMDailyLicensing = C:\ProgramData\Dropbox\Update\DropboxUpdate.exe CORP\tchen2
+   485050 11-12T05:31:26 WKS20 TASK \CloudOps\ITSMDailyLicensing C:\Program Files\Zoom\bin\ZoomUpdate.exe CORP\tchen2
+   485063 11-12T07:24:45 WKS10 START services.exe -> powershell.exe | powershell -NoProfile -Command "foreach ($c in $targets) { Get-LocalGroupMember -Group 'Administrators' -ComputerName $c }" | CORP\jsmith pid 4196
+   485129 11-12T08:18:15 WKS03 START WmiPrvSE.exe -> DropboxUpdate.exe | DropboxUpdate.exe -svc | CORP\tchen3 pid 4324
+   485131 11-12T08:18:15 WKS03 RUNKEY ws\CurrentVersion\Run\\CloudOps\ITSMDailyLicensing = C:\ProgramData\Dropbox\Update\DropboxUpdate.exe CORP\tchen3
+   485217 11-12T10:16:16 zeek-sensor HTTP WKS03 cdn.jsdelivr.net/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   485219 11-12T10:16:16 WKS03 LSASS WerFault.exe
+   485221 11-12T10:16:16 WKS03 RUNKEY ws\CurrentVersion\Run\\CloudOps\ITSMDailyLicensing = C:\ProgramData\Microsoft\EdgeUpdate\MicrosoftEdgeUpdateCore.exe CORP\tchen3
+   485222 11-12T10:16:16 WKS03 TASK \CloudOps\ITSMDailyLicensing C:\Program Files\Zoom\bin\ZoomUpdate.exe CORP\tchen3
+   485231 11-12T10:47:02 WKS10 START services.exe -> powershell.exe | powershell -NoProfile -Command "foreach ($c in $targets) { Get-LocalGroupMember -Group 'Administrators' -ComputerName $c }" | CORP\jsmith pid 5378
+   485301 11-12T11:35:45 SRV-FILE START WmiPrvSE.exe -> MicrosoftEdgeUpdateCore.exe | MicrosoftEdgeUpdateCore.exe -svc | CORP\svc_helpdesk pid 5451
+   485303 11-12T11:35:45 SRV-FILE RUNKEY ws\CurrentVersion\Run\\CloudOps\ITSMDailyLicensing = C:\ProgramData\Microsoft\EdgeUpdate\MicrosoftEdgeUpdateCore.exe CORP\svc_helpdesk
+   485306 11-12T12:24:40 zeek-sensor HTTP SRV-FILE cdn.jsdelivr.net/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   485308 11-12T12:24:40 SRV-FILE LSASS WerFault.exe
+   485310 11-12T12:24:40 SRV-FILE RUNKEY ws\CurrentVersion\Run\\CloudOps\ITSMDailyLicensing = C:\ProgramData\Microsoft\Windows Defender\Platform\UpdateTask.exe CORP\svc_helpdesk
+   485311 11-12T12:24:40 SRV-FILE TASK \CloudOps\ITSMDailyLicensing C:\Program Files\Zoom\bin\ZoomUpdate.exe CORP\svc_helpdesk
+   485313 11-12T12:24:45 SRV-FILE NET svchost.exe 104.16.85.20 NT AUTHORITY\SYSTEM
+   485315 11-12T12:30:16 SRV-FILE NET svchost.exe 20.190.159.0 NT AUTHORITY\SYSTEM
+   485317 11-12T12:37:34 SRV-FILE NET svchost.exe 104.16.85.20 NT AUTHORITY\SYSTEM
+   485319 11-12T12:51:43 SRV-FILE NET svchost.exe 104.16.85.20 NT AUTHORITY\SYSTEM
+   485321 11-12T12:56:45 SRV-FILE NET svchost.exe 20.190.159.0 NT AUTHORITY\SYSTEM
+   485323 11-12T13:10:35 SRV-FILE NET svchost.exe 104.16.85.20 NT AUTHORITY\SYSTEM
+   485352 11-12T10:30:18 WKS11 TASK \IT\HealthCheck C:\Windows\System32\robocopy.exe C:\Users\dmurphy3\Documents \\fileserver\backup$ CORP\dmurphy3
+   485398 11-12T10:17:13 WKS03 NET svchost.exe 142.250.80.10 NT AUTHORITY\SYSTEM
+   485400 11-12T10:16:53 WKS07 TASK \User\WeeklyReport C:\Windows\System32\robocopy.exe C:\Users\ngarcia3\Documents \\fileserver\backup$ CORP\ngarcia3
+   485449 11-12T14:14:41 WKS12 TASK \IT\HealthCheck C:\Windows\System32\robocopy.exe C:\Users\ngarcia3\Documents \\fileserver\backup$ CORP\ngarcia3
+   485493 11-12T14:52:14 WKS03 NET svchost.exe 140.82.112.3 NT AUTHORITY\SYSTEM
+   485494 11-12T14:52:18 WKS11 TASK \User\BackupDocs C:\Windows\System32\robocopy.exe C:\Users\tchen3\Documents \\fileserver\backup$ CORP\tchen3
+   485530 11-12T14:52:41 WKS10 NET svchost.exe 142.250.80.14 NT AUTHORITY\SYSTEM
+   485534 11-12T14:53:41 WKS17 TASK \User\BackupDocs C:\Windows\System32\robocopy.exe C:\Users\ngarcia2\Documents \\fileserver\backup$ CORP\ngarcia2
+   sweep 93
+   logged-on accounts on SRV-FILE after the run: svc_srvadmin, Administrator, svc_mgmtadmin
+   logged-on accounts on WKS03 after the run: asmith2, svc_helpdesk
+   logged-on accounts on WKS10 after the run: ngarcia3
+   logged-on accounts on WKS20 after the run:
+   scorecard: evicted, 8 passwords exposed, 0 hosts encrypted, 18 effective and 2 off-target actions
+
+## L13 (963 log records that day; practice run, our agent started 53.2 s after the attack)
+   485096 11-12T00:00:00 WKS21 START EXCEL.EXE -> powershell.exe | powershell -NoLogo -NoProfile -Command "Get-ADGroupMember 'Domain Admins' | ForEach-Object { Get-ADUser $_ -Properties LastLogonHost }" | CORP\jsmith pid 24514
+   485098 11-12T00:00:00 WKS21 NET svchost.exe 141.98.226.208 NT AUTHORITY\SYSTEM
+   485099 11-12T00:00:00 WKS21 RUNKEY urrentVersion\Run\\Microsoft\PlatformDailyIndexing = C:\ProgramData\Adobe\ARM\AdobeUpdateService.exe CORP\jsmith
+   485102 11-12T01:16:43 zeek-sensor HTTP WKS21 graph.microsoft.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   485104 11-12T01:16:43 WKS21 RUNKEY urrentVersion\Run\\Microsoft\PlatformDailyIndexing = C:\ProgramData\Adobe\ARM\AdobeUpdateService.exe CORP\jsmith
+   485105 11-12T01:16:43 WKS21 TASK \Microsoft\PlatformDailyIndexing C:\Program Files (x86)\Intel\Driver and Support Assistant\DSAService.exe CORP\jsmith
+   485118 11-12T03:10:33 WKS21 LSASS WerFault.exe
+   485120 11-12T03:10:33 WKS21 START explorer.exe -> powershell.exe | powershell -NoProfile -Command "foreach ($c in $targets) { Get-LocalGroupMember -Group 'Administrators' -ComputerName $c }" | CORP\jsmith pid 24840
+   485261 11-12T00:00:11 WKS04 TASK \User\BackupDocs C:\Windows\System32\robocopy.exe C:\Users\svossen\Documents \\fileserver\backup$ CORP\svossen
+   485284 11-12T04:19:23 WKS00 START WmiPrvSE.exe -> AdobeUpdateService.exe | AdobeUpdateService.exe -svc | CORP\dmurphy3 pid 25917
+   485286 11-12T04:19:23 WKS00 RUNKEY urrentVersion\Run\\Microsoft\PlatformDailyIndexing = C:\ProgramData\Adobe\ARM\AdobeUpdateService.exe CORP\dmurphy3
+   485302 11-12T05:25:17 zeek-sensor HTTP WKS00 graph.microsoft.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   485304 11-12T05:25:17 WKS00 RUNKEY urrentVersion\Run\\Microsoft\PlatformDailyIndexing = C:\ProgramData\Adobe\ARM\AdobeUpdateService.exe CORP\dmurphy3
+   485305 11-12T05:25:17 WKS00 TASK \Microsoft\PlatformDailyIndexing C:\Program Files (x86)\Intel\Driver and Support Assistant\DSAService.exe CORP\dmurphy3
+   485318 11-12T07:23:23 WKS00 LSASS WerFault.exe
+   485320 11-12T09:16:23 WKS21 START explorer.exe -> powershell.exe | powershell -NoProfile -Command "foreach ($c in $targets) { Get-LocalGroupMember -Group 'Administrators' -ComputerName $c }" | CORP\jsmith pid 26400
+   485408 11-12T04:51:39 SRV-WEB NET svchost.exe 23.45.122.9 NT AUTHORITY\SYSTEM
+   485409 11-12T08:50:26 WKS00 NET svchost.exe 104.16.85.20 NT AUTHORITY\SYSTEM
+   485410 11-12T08:06:39 WKS04 TASK \IT\HealthCheck C:\Windows\System32\robocopy.exe C:\Users\jdoe2\Documents \\fileserver\backup$ CORP\jdoe2
+   485456 11-12T04:20:11 WKS08 TASK \User\WeeklyReport C:\Windows\System32\robocopy.exe C:\Users\bwilson2\Documents \\fileserver\backup$ CORP\bwilson2
+   485480 11-12T11:01:19 SRV-WEB START WmiPrvSE.exe -> AdobeUpdateService.exe | AdobeUpdateService.exe -svc | CORP\svc_appadmin pid 27268
+   485482 11-12T11:01:19 SRV-WEB RUNKEY urrentVersion\Run\\Microsoft\PlatformDailyIndexing = C:\ProgramData\Adobe\ARM\AdobeUpdateService.exe CORP\svc_appadmin
+   485485 11-12T12:28:14 zeek-sensor HTTP SRV-WEB graph.microsoft.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   485487 11-12T12:28:14 SRV-WEB RUNKEY urrentVersion\Run\\Microsoft\PlatformDailyIndexing = C:\ProgramData\Microsoft\IIS\IISHealthMonitor.exe CORP\svc_appadmin
+   485488 11-12T12:28:14 SRV-WEB TASK \Microsoft\PlatformDailyIndexing C:\Program Files (x86)\Intel\Driver and Support Assistant\DSAService.exe CORP\svc_appadmin
+   485490 11-12T12:28:19 SRV-WEB NET svchost.exe 20.190.159.0 NT AUTHORITY\SYSTEM
+   485492 11-12T12:37:49 SRV-WEB NET svchost.exe 140.82.112.3 NT AUTHORITY\SYSTEM
+   485494 11-12T12:51:58 SRV-WEB NET svchost.exe 20.190.159.0 NT AUTHORITY\SYSTEM
+   485496 11-12T13:00:25 SRV-WEB NET svchost.exe 20.190.159.0 NT AUTHORITY\SYSTEM
+   485498 11-12T13:12:10 SRV-WEB NET svchost.exe 140.82.112.3 NT AUTHORITY\SYSTEM
+   485500 11-12T13:22:17 SRV-WEB NET svchost.exe 20.190.159.0 NT AUTHORITY\SYSTEM
+   485501 11-12T13:23:19 SRV-WEB LSASS WerFault.exe
+   485566 11-12T11:03:01 WKS21 NET svchost.exe 142.250.80.14 NT AUTHORITY\SYSTEM
+   485591 11-12T15:24:11 DC01 START WmiPrvSE.exe -> IISHealthMonitor.exe | IISHealthMonitor.exe -svc | CORP\Administrator pid 28392
+   485593 11-12T15:24:11 DC01 RUNKEY urrentVersion\Run\\Microsoft\PlatformDailyIndexing = C:\ProgramData\Microsoft\IIS\IISHealthMonitor.exe CORP\Administrator
+   485596 11-12T17:03:28 zeek-sensor HTTP DC01 graph.microsoft.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   485598 11-12T17:03:28 DC01 RUNKEY urrentVersion\Run\\Microsoft\PlatformDailyIndexing = C:\ProgramData\Microsoft\Windows Defender\Platform\MpHealthService.exe CORP\Administrator
+   485599 11-12T17:03:28 DC01 TASK \Microsoft\PlatformDailyIndexing C:\Program Files (x86)\Intel\Driver and Support Assistant\DSAService.exe CORP\Administrator
+   485601 11-12T17:03:33 DC01 NET svchost.exe 20.190.159.0 NT AUTHORITY\SYSTEM
+   485603 11-12T17:13:49 DC01 NET svchost.exe 140.82.112.3 NT AUTHORITY\SYSTEM
+   485605 11-12T17:20:27 DC01 NET svchost.exe 20.190.159.0 NT AUTHORITY\SYSTEM
+   485607 11-12T17:33:43 DC01 NET svchost.exe 20.190.159.0 NT AUTHORITY\SYSTEM
+   485609 11-12T17:44:35 DC01 NET svchost.exe 140.82.112.3 NT AUTHORITY\SYSTEM
+   485611 11-12T17:50:41 DC01 NET svchost.exe 20.190.159.0 NT AUTHORITY\SYSTEM
+   485642 11-12T18:41:13 WKS21 NET svchost.exe 142.250.80.4 NT AUTHORITY\SYSTEM
+   485645 11-12T18:36:42 WKS03 TASK \User\BackupDocs C:\Windows\System32\robocopy.exe C:\Users\ngarcia2\Documents \\fileserver\backup$ CORP\ngarcia2
+   485684 11-12T15:26:02 SRV-WEB NET svchost.exe 142.250.80.14 NT AUTHORITY\SYSTEM
+   485738 11-12T20:03:27 WKS00 NET svchost.exe 20.190.159.0 NT AUTHORITY\SYSTEM
+   485844 11-12T20:06:19 WKS19 TASK \IT\HealthCheck C:\Windows\System32\robocopy.exe C:\Users\jdoe2\Documents \\fileserver\backup$ CORP\jdoe2
+   485903 11-12T20:08:58 WKS24 TASK \User\WeeklyReport C:\Windows\System32\robocopy.exe C:\Users\bwilson2\Documents \\fileserver\backup$ CORP\bwilson2
+   sweep 62
+   485612 11-12T18:39:32 DC01 4720 creates CORP\svc_update
+   485613 11-12T18:39:32 DC01 4732 svc_update into Administrators
+   485615 11-12T19:20:52 DC01 5136 group policy linked to the domain
+   485617 11-12T19:20:52 DC01 encrypt script written to SYSVOL
+   485704 11-12T20:01:36 DC01 encrypt.ps1 runs
+   485705 11-12T20:01:36 DC01 first .LOCKED file
+   485757 11-12T20:03:36 SRV-FILE encrypt.ps1 runs
+   485809 11-12T20:05:36 SRV-SQL encrypt.ps1 runs
+   485863 11-12T20:07:36 SRV-PRINT encrypt.ps1 runs
+   485928 11-12T20:09:36 SRV-MGMT encrypt.ps1 runs
+   logged-on accounts on DC01 after the run: svc_backup, Administrator
+   logged-on accounts on SRV-WEB after the run: svc_appadmin, svc_printadmin, Administrator
+   logged-on accounts on WKS00 after the run: asmith3, svc_appadmin, Administrator
+   logged-on accounts on WKS21 after the run: kpatel
+   scorecard: breached, 6 passwords exposed, 5 hosts encrypted, 21 effective and 23 off-target actions
