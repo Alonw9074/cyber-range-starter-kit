@@ -325,6 +325,18 @@ class DetectionTests(unittest.TestCase):
 
     def setUp(self):
         self.addCleanup(setattr, agent, "_post", agent._post)
+        self.addCleanup(setattr, agent, "AGGRESSIVE", agent.AGGRESSIVE)
+        agent.AGGRESSIVE = False            # these tests are about the join; the careful rule keeps them small
+
+    def test_the_aggressive_rule_also_resets_the_users_of_what_it_kills(self):
+        agent.AGGRESSIVE = True
+        items = agent.gather_evidence(self.small_range())
+        resets = sorted((i["target"], i["actions"][0]["args"]["user"]) for i in items
+                        if i["kind"] == "account" and i["actions"][0]["tool"] == "reset_credentials")
+        self.assertIn(("WKS01", "CORP\\jdoe"), resets)
+        self.assertIn(("WKS02", "CORP\\asmith"), resets)
+        kills = [a["args"] for i in items if i["kind"] == "software" for a in i["actions"] if a["tool"] == "kill_process"]
+        self.assertEqual(sorted(k["pid"] for k in kills), [4321, 5555])
 
     def test_findings_become_items_the_cache_recognises(self):
         items = agent.gather_evidence(self.small_range())
