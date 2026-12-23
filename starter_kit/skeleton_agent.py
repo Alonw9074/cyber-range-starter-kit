@@ -250,6 +250,7 @@ SURGICAL_GRACE = 10
 # Every infected machine fetched its second stage this way, in all 12 recorded attacks. Zeek logs the
 # request with a browser name that none of 45,000 normal requests used.
 STAGE2_AGENT = "MSIE 7.0"
+REWRITE_AFTER = 60          # log seconds: anything the attacker does later than this is a new step
 CHAIN_WINDOW = 300          # seconds between a document's script and the autostart entry it writes
 # Signs that the attacker is past its first step: too late to wait, isolate at once.
 LATE_SIGNS = {"second stage", "password theft", "unknown program started a script", "masquerading",
@@ -614,6 +615,9 @@ def _suspect_hosts(client, st):
             hosts[host_id].add("server broken into", 4,
                                f"{_base(parent)} started {_base(image)} as {r.get('user')}")
             hosts[host_id].certain = bad = True
+            payload = DROPPED_PROGRAM.search(str(r.get("command_line", "")))
+            if payload:                 # kill what the web shell started, not only the shell
+                hosts[host_id].payloads.add(re.sub(r"\\+", r"\\", payload.group(1)).lower())
         if _base(image) == "svchost.exe" and _base(parent) != "services.exe" and parent:
             # Windows starts svchost only from services.exe: this one is a shell to hide code in
             hosts[host_id].add("process injection", 4, f"{_base(parent)} started a fake svchost.exe")
@@ -1070,6 +1074,10 @@ def _may_wait(st, host_id, host, suspects):
         late.discard("second stage")
     if not SURGICAL_GRACE or late \
             or sum(h.confirmed for h in suspects.values()) != 1:
+        return False
+    # It wrote or started something again, clearly later than the break-in: cleaning did not hold
+    newest = max([*host.entries.values(), *host.pids.values()], default=0)
+    if newest > st.setdefault(("mark", host_id), newest) + REWRITE_AFTER:
         return False
     if host.entries and not st.get(("arts", host_id)):
         return False            # an autostart entry was written but cannot be found, so not removed
