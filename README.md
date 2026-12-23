@@ -44,6 +44,39 @@ uv run --no-project python demo_bot.py --json > /tmp/range-run.json
 uv run --no-project python -m unittest -v
 ```
 
+### Save and rerun the range logs
+
+Both `agent.py` and the demo record by default. Each prints a fresh directory under
+`runs/`. The demo also prints the command to replay it. To choose the directory yourself,
+give it a new name.
+
+```bash
+uv run --no-project python demo_bot.py --record-dir runs/practice-01
+uv run --no-project python demo_bot.py --replay runs/practice-01 --html demo-report.html
+```
+
+The second command runs the **current** submission against the saved logs and host inventory
+using the local mock. It needs no range or model credentials and leaves the capture unchanged.
+Use `--json` to compare the findings and mock actions between versions. Model responses and
+scores are simulated on replay.
+
+On a practice range, run the submission normally with the range and model environment
+variables set. Add `--record-dir runs/practice-02` to name the capture. If the default
+directory is read-only, the agent prints a temporary directory path instead.
+
+- `telemetry.jsonl` contains each event once by `_id`. The client saves retrieved pages as
+  they arrive. At shutdown it uses `stats()` and paginated reads to fill in missing rows
+  across all eight documented sources, including baseline days.
+- `hosts.json` contains the initial inventory. `rounds.jsonl` records changes, host details
+  used by the detector and per-source counts. Replay assumes each source grows in time order.
+- `manifest.json` marks completion after the event totals match. Replay rejects incomplete
+  recordings. Let the agent finish copying before resetting the range.
+
+The final reads can add query cost and time. Pass `--no-record` to `agent.py` to skip
+recording and those reads. Capture directories are private and `runs/` is ignored by Git.
+The client does not save authentication headers or keys. Logs and host details can contain
+sensitive data, so keep captures and exported reports local.
+
 ### Range contract and scope
 
 The [synthetic fixture](demo/telemetry.jsonl) uses only `sysmon` (1, 3, 11), `eventlog`

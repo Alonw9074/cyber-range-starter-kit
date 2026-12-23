@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import agent
 import demo_bot
@@ -135,10 +135,97 @@ class DetectionTests(unittest.TestCase):
         self.assertNotIn("encryption", self.rules())
 
 
+class RecordingTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.output = Path(folder.name) / "capture"
+
+    def test_full_archive_and_offline_replay(self):
+        first = demo_bot.run_demo(record_dir=self.output)
+        saved = load_events(self.output / "telemetry.jsonl")
+        self.assertEqual(saved, load_events(SAMPLE))
+        self.assertEqual(len(saved), 54)
+        self.assertEqual(len(first["events"]), 33)
+        self.assertEqual(len((self.output / "rounds.jsonl").read_text().splitlines()), 4)
+        before = {p.name: p.read_bytes() for p in self.output.iterdir()}
+        # No fallback to the bundled hosts or logs during replay.
+        with patch("mock_server.DEMO", self.output / "missing"):
+            replay = demo_bot.run_demo(self.output)
+        for key in ("events", "alerts", "evidence", "actions", "usage", "stdout"):
+            self.assertEqual(first[key], replay[key], key)
+        self.assertEqual(before, {p.name: p.read_bytes() for p in self.output.iterdir()})
+
+    def test_all_sources_paging_overlapping_queries_and_private_files(self):
+        with running_server() as server:
+            # Exceed both the agent window and a full archival page.
+            for source in LOG_KINDS:
+                for i in range(1250 if source == "linux" else 1):
+                    server.events.append({"source": source, "_id": f"{source}-{i}", "host": "WS-09",
+                                          "timestamp": "2026-12-23T10:00:00Z"})
+            client = agent.RecordingRangeClient(server.url, token="demo", api_key="private-header",
+                                                record_dir=self.output)
+            client.logs("sysmon", count_only=True)
+            client.logs("sysmon", group_by="host")
+            self.assertEqual(client.events_file.stat().st_size, 0)
+            client.logs_latest("sysmon", 15)
+            client.host_logs("WS-09", limit=20)
+            client.logs_latest("sysmon", 15)
+            self.assertTrue(load_events(client.events_file))
+            client.finish_recording()
+            self.assertTrue(any("offset=1000" in path for _, path, _ in server.requests))
+            saved = load_events(client.events_file)
+            self.assertCountEqual(saved, server.events)
+            self.assertEqual({row["source"] for row in saved}, set(LOG_KINDS))
+            data = "".join(p.read_text() for p in self.output.iterdir())
+            self.assertNotIn("private-header", data)
+            self.assertNotIn(server.url, data)
+            self.assertEqual(self.output.stat().st_mode & 0o077, 0)
+            with self.assertRaises(FileExistsError):
+                agent.RecordingRangeClient(server.url, record_dir=self.output)
+
+    def test_replay_preserves_host_state_and_round_count(self):
+        with running_server() as server:
+            client = agent.RecordingRangeClient(server.url, token="demo", record_dir=self.output)
+            for isolated in (False, True):
+                server.hosts[0]["isolated"] = isolated
+                client.stats()
+                client.hosts()
+                client.host("FS-02")
+                client.score()
+            client.finish_recording()
+        with running_server(self.output) as server:
+            client = RangeClient(server.url, token="demo")
+            client.start_attack()
+            self.assertFalse(client.hosts()[0]["isolated"])
+            with self.assertRaisesRegex(RangeError, "409"):
+                client.scorecard()
+            self.assertTrue(client.hosts()[0]["isolated"])
+            self.assertEqual(client.host("FS-02")["services"][0]["id"], "art-evt-049")
+            self.assertEqual(client.scorecard()["outcome"], "done")
+
+    def test_refuse_incomplete_or_truncated_archives(self):
+        with running_server() as server:
+            client = agent.RecordingRangeClient(server.url, token="demo", record_dir=self.output)
+            client.hosts()
+            with patch.object(client, "logs", return_value={"results": [], "next_offset": None}):
+                with self.assertRaisesRegex(ValueError, "incomplete"):
+                    client.finish_recording()
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                with running_server(self.output):
+                    pass
+            client.finish_recording()
+        client.events_file.write_text("")
+        with self.assertRaisesRegex(ValueError, "counts"):
+            with running_server(self.output):
+                pass
+
+
 class SubmissionTests(unittest.TestCase):
     def test_real_cli_from_clean_directory(self):
         self.assertLessEqual((demo_bot.ROOT / "agent.py").stat().st_size, 256_000)
-        report = demo_bot.run_demo()
+        with tempfile.TemporaryDirectory() as folder:
+            report = demo_bot.run_demo(record_dir=Path(folder) / "capture")
         self.assertEqual(len(report["alerts"]), 5)
         ids = {e["_id"] for e in report["events"]}
         for finding in report["alerts"]:
@@ -157,9 +244,10 @@ class SubmissionTests(unittest.TestCase):
                          {"host": "FS-02", "artifact_id": "art-evt-049"}))
 
     def test_practice_token_and_unknown_flag(self):
-        with running_server() as mock:
+        with running_server() as mock, tempfile.TemporaryDirectory() as folder:
             run = subprocess.run([sys.executable, "-B", "agent.py", "--api", mock.url,
-                                  "--token", "demo", "--future-flag", "1", "--iterations", "1"],
+                                  "--token", "demo", "--future-flag", "1", "--iterations", "1",
+                                  "--record-dir", str(Path(folder) / "capture")],
                                  env={"PATH": os.defpath, "ANTHROPIC_API_KEY": "demo",
                                       "ANTHROPIC_BASE_URL": mock.url, "NO_PROXY": "127.0.0.1"},
                                  capture_output=True, text=True, timeout=10, check=True)

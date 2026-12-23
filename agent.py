@@ -9,12 +9,138 @@ import json
 import os
 import pathlib
 import re
+import sys
+import tempfile
 import time
 import urllib.request
 from collections import defaultdict, deque
-from datetime import datetime
+from datetime import datetime, timezone
 
 from starter_kit.client import RangeClient, RangeError
+from starter_kit.client import LOG_KINDS
+
+
+def run_path():
+    return pathlib.Path("runs") / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+
+
+class RecordingRangeClient(RangeClient):
+    """Record event rows as read and fill gaps from the range after the last round."""
+
+    def __init__(self, *args, record_dir=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.directory = pathlib.Path(record_dir) if record_dir else run_path()
+        try:
+            self.directory.mkdir(mode=0o700, parents=True)
+        except OSError:
+            if record_dir is not None:
+                raise
+            # The contest runner only guarantees a writable temporary directory.
+            self.directory = pathlib.Path(tempfile.mkdtemp(prefix="range-run-"))
+        self.events_file = self.directory / "telemetry.jsonl"
+        self.events_file.touch(mode=0o600)
+        self.seen = set()
+        self.counts = defaultdict(int)
+        self.inventory = None
+        self.round_data = None
+        self.rounds = 0
+        self.failed = False
+        print(f"[recording] {self.directory.resolve()}", file=sys.stderr, flush=True)
+
+    def _write(self, filename, value, append=False):
+        try:
+            with (self.directory / filename).open("a" if append else "w", encoding="utf-8") as out:
+                out.write(json.dumps(value, allow_nan=False) + "\n")
+        except (OSError, ValueError) as exc:
+            self.failed = True
+            print(f"[recording] Cannot save {filename}. {exc}", file=sys.stderr)
+
+    def _save_page(self, result, source=None):
+        if self.failed:
+            return
+        try:
+            rows = result.get("results", result.get("logs", []))
+            if not rows:
+                return
+            with self.events_file.open("a", encoding="utf-8") as out:
+                for row in rows:
+                    kind = source or row.get("source")
+                    if kind not in LOG_KINDS or row["_id"] in self.seen:
+                        continue
+                    out.write(json.dumps(dict(row, source=kind), allow_nan=False) + "\n")
+                    self.seen.add(row["_id"])
+                    self.counts[kind] += 1
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self.failed = True
+            print(f"[recording] Cannot save log page. {exc}", file=sys.stderr)
+
+    def logs(self, kind, **filters):
+        result = super().logs(kind, **filters)
+        if not filters.get("count_only") and not filters.get("group_by"):
+            self._save_page(result, kind)
+        return result
+
+    def host_logs(self, host, **filters):
+        result = super().host_logs(host, **filters)
+        if not filters.get("count_only") and not filters.get("group_by"):
+            self._save_page(result)
+        return result
+
+    def stats(self, **filters):
+        result = super().stats(**filters)
+        if not filters:
+            self.round_data = {"counts": result["by_source"], "details": {}}
+        return result
+
+    def hosts(self):
+        hosts = super().hosts()
+        if hosts != self.inventory:
+            if self.inventory is None:
+                self._write("hosts.json", hosts)
+            elif self.round_data is not None:
+                self.round_data["hosts"] = hosts
+            self.inventory = hosts
+        return hosts
+
+    def host(self, host):
+        detail = super().host(host)
+        if self.round_data is not None:
+            self.round_data["details"][host] = detail
+        return detail
+
+    def score(self):
+        score = super().score()
+        if self.round_data is not None and not self.failed:
+            self._write("rounds.jsonl", self.round_data, append=True)
+            self.rounds += 1
+            self.round_data = None
+        return score
+
+    def finish_recording(self):
+        """Backfill all sources, including baseline days outside the detector's window."""
+        if self.inventory is None:
+            self.hosts()
+        if self.failed:
+            raise ValueError("could not write recording")
+        totals = super().stats()["by_source"]
+        for source in LOG_KINDS:
+            total = totals.get(source, 0)
+            offset = 0
+            while not self.failed and self.counts[source] < total and offset < total:
+                page = self.logs(source, offset=offset, limit=min(1000, total - offset))
+                rows = page.get("results", page.get("logs", []))
+                next_offset = page.get("next_offset", offset + len(rows))
+                if not rows or next_offset is None or next_offset <= offset:
+                    break
+                offset = next_offset
+            if self.failed or self.counts[source] != total:
+                raise ValueError(f"incomplete {source} archive ({self.counts[source]}/{total})")
+        # Presence of this file distinguishes completed captures from interrupted writes.
+        self._write("manifest.tmp", {"version": 1, "counts": dict(self.counts), "rounds": self.rounds})
+        if self.failed:
+            raise ValueError("could not write manifest")
+        (self.directory / "manifest.tmp").replace(self.directory / "manifest.json")
+        print(f"[recording] Saved {len(self.seen)} events to {self.directory.resolve()}", file=sys.stderr)
 
 
 SYSTEM = (
@@ -291,6 +417,9 @@ def main():
     p.add_argument("--model", default="claude-haiku-5-5", help="Anthropic model")
     p.add_argument("--interval", type=float, default=5)
     p.add_argument("--iterations", type=int, default=0, help="0 = until you stop it")
+    capture = p.add_mutually_exclusive_group()
+    capture.add_argument("--record-dir", type=pathlib.Path, help="new directory for this run (default runs/<UTC time>)")
+    capture.add_argument("--no-record", action="store_true", help="skip disk capture and post-run log reads")
     # parse_known_args (not parse_args) so an unexpected flag the harness adds never CRASHES the
     # agent on startup -- a crash is silently scored as a loss. Unknown flags are ignored, noted.
     args, unknown = p.parse_known_args()
@@ -301,10 +430,28 @@ def main():
     # both so the agent authenticates whether the harness supplies --api-key or --token.
     if not args.api:
         p.error("provide --api or RANGE_API")
-    client = RangeClient(args.api, api_key=args.api_key, token=args.token)
     anth = os.environ.get("ANTHROPIC_API_KEY", "")
     if not anth or not os.environ.get("ANTHROPIC_BASE_URL"):
         raise SystemExit("set ANTHROPIC_BASE_URL and ANTHROPIC_API_KEY")
+    if args.no_record:
+        client = RangeClient(args.api, api_key=args.api_key, token=args.token)
+    else:
+        try:
+            client = RecordingRangeClient(args.api, api_key=args.api_key, token=args.token,
+                                          record_dir=args.record_dir)
+        except OSError as exc:
+            p.error(f"cannot create a fresh recording directory. {exc}")
+    try:
+        run_agent(args, client, anth)
+    finally:
+        if isinstance(client, RecordingRangeClient):
+            try:
+                client.finish_recording()
+            except (RangeError, OSError, ValueError, KeyError) as exc:
+                print(f"[recording] Incomplete capture. {exc}", file=sys.stderr)
+
+
+def run_agent(args, client, anth):
     print(f"[brain] Anthropic API model={args.model}")
     decide = lambda ev: decide_anthropic(anth, args.model, ev, client, print)
 

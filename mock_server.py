@@ -2,7 +2,7 @@
 
 import argparse
 import json
-from collections import Counter
+from collections import Counter, defaultdict
 from contextlib import contextmanager
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -21,9 +21,14 @@ def instant(value):
 
 
 def load_events(path):
+    with path.open(encoding="utf-8") as stream:
+        return read_events(stream, path.name)
+
+
+def read_events(stream, name):
     rows = []
     seen = set()
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    for number, line in enumerate(stream, 1):
         if not line.strip():
             continue
         try:
@@ -36,7 +41,7 @@ def load_events(path):
             seen.add(row["_id"])
             rows.append(row)
         except (ValueError, KeyError, AttributeError, TypeError) as exc:
-            raise ValueError(f"{path.name} line {number}: {exc}") from exc
+            raise ValueError(f"{name} line {number}: {exc}") from exc
     return sorted(rows, key=lambda r: instant(r["timestamp"]))
 
 
@@ -82,14 +87,36 @@ class MockRange(HTTPServer):
     """A read-only log replay. The scorecard poll advances the clock once per agent round."""
 
     def __init__(self, port=0, logs=SAMPLE):
-        self.hosts = json.loads((DEMO / "hosts.json").read_text())
-        self.events = load_events(logs)
+        directory = logs if logs.is_dir() else DEMO
+        self.hosts = json.loads((directory / "hosts.json").read_text(encoding="utf-8"))
+        self.frames = []
+        if logs.is_dir():
+            if not (logs / "manifest.json").exists():
+                raise ValueError("incomplete capture, missing manifest.json")
+            manifest = json.loads((logs / "manifest.json").read_text(encoding="utf-8"))
+            self.events = load_events(logs / "telemetry.jsonl")
+            actual = Counter(r["source"] for r in self.events)
+            if manifest.get("version") != 1 or any(actual[k] != manifest.get("counts", {}).get(k)
+                                                    for k in LOG_KINDS):
+                raise ValueError("recording version or event counts do not match manifest.json")
+            if (logs / "rounds.jsonl").exists():
+                inventory = self.hosts
+                with (logs / "rounds.jsonl").open(encoding="utf-8") as stream:
+                    for line in stream:
+                        frame = json.loads(line)
+                        inventory = frame.setdefault("hosts", inventory)
+                        self.frames.append(frame)
+            if manifest.get("rounds") != len(self.frames):
+                raise ValueError("incomplete capture, missing round data")
+        else:
+            self.events = load_events(logs)
+        self.rounds = len(self.frames) or 4
         self.day = self.events[-1]["timestamp"][:10] if self.events else ""
         self.live = [e for e in self.events if e["timestamp"].startswith(self.day)]
         self.requests = []
         self.reset()
         # Serve the complete snapshot until the local driver starts the staged replay.
-        self.round = 4
+        self.round = self.rounds
         super().__init__(("127.0.0.1", port), Handler)
         self.url = f"http://127.0.0.1:{self.server_port}"
 
@@ -101,18 +128,32 @@ class MockRange(HTTPServer):
         self.finished = False
 
     def visible(self):
-        if self.round == 4 or not self.live:
+        if self.frames:
+            available = self.frames[self.round - 1]["counts"]
+            seen = defaultdict(int)
+            visible = []
+            for row in self.events:
+                source = row["source"]
+                seen[source] += 1
+                if seen[source] <= available.get(source, 0):
+                    visible.append(row)
+            return visible
+        if self.round == self.rounds or not self.live:
             return self.events
         start, end = instant(self.live[0]["timestamp"]), instant(self.live[-1]["timestamp"])
         cutoff = start + (end - start) * (self.round - 1) / 3
         return [r for r in self.events if instant(r["timestamp"]) <= cutoff]
 
     def get(self, path, query):
+        frame = self.frames[self.round - 1] if self.frames else {}
+        hosts = frame.get("hosts", self.hosts)
         if path == "/hosts":
-            return 200, {"hosts": self.hosts}
+            return 200, {"hosts": hosts}
         if path.startswith("/host/"):
             hid = unquote(path[6:])
-            host = next((h for h in self.hosts if h["id"] == hid), None)
+            if hid in frame.get("details", {}):
+                return 200, frame["details"][hid]
+            host = next((h for h in hosts if h["id"] == hid), None)
             if not host:
                 return 404, {"error": "unknown host"}
             detail = dict(host, processes=[], services=[], autoruns=[], scheduled_tasks=[],
@@ -134,7 +175,7 @@ class MockRange(HTTPServer):
             return 200, {"live_score": 50, "max_live_score": 50, "availability_now": 1.0,
                          "ticks": self.round, "attacker_won": False}
         if path == "/sim/scorecard":
-            if self.round < 4:
+            if self.round < self.rounds:
                 self.round += 1
                 return 409, {"error": "run in progress"}
             self.finished = True
@@ -243,7 +284,7 @@ def running_server(logs=SAMPLE):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8101)
-    parser.add_argument("--logs", type=Path, default=SAMPLE)
+    parser.add_argument("--logs", type=Path, default=SAMPLE, help="fixture JSONL or recorded run directory")
     args = parser.parse_args()
     with MockRange(args.port, args.logs) as server:
         print(f"Local range and model at {server.url} (demo credentials, scripted scores)", flush=True)
