@@ -205,36 +205,24 @@ class StoreTests(unittest.TestCase):
             store.record_verdict(evidence("process", PROC), "malicious", 0.9, "still works")
 
 
-class ActionLedgerTests(unittest.TestCase):
+class ActionRecordTests(unittest.TestCase):
+    """Whether an action is repeated is the agent logic's call; the cache only keeps the record."""
+
     def setUp(self):
-        self.store, self.client, self.said = JudgmentStore(), FakeClient(), []
+        self.store, self.client = JudgmentStore(), FakeClient()
         self.addCleanup(self.store.close)
 
-    def run_tool(self, name, args):
-        return agent.run_tool(self.client, name, args, self.said.append, self.store)
+    def test_an_action_that_was_sent_is_in_the_runs_record(self):
+        agent.run_tool(self.client, "block_ioc", {"ioc": "203.0.113.9"}, lambda _: None, self.store)
+        self.assertIsNotNone(self.store.action_done("block_ioc", {"ioc": "203.0.113.9"}))
+        self.assertEqual(self.store.summary()["actions"], 1)
 
-    def test_the_same_action_is_sent_once(self):
-        self.run_tool("block_ioc", {"ioc": "203.0.113.9"})
-        again = self.run_tool("block_ioc", {"ioc": " 203.0.113.9 "})
-        self.assertTrue(again["already_done"])
-        self.assertEqual(self.client.sent, [("block_ioc", "203.0.113.9")])
-
-    def test_a_refused_action_can_be_tried_again(self):
+    def test_a_failed_action_and_a_declaration_are_not(self):
         self.client.fail = {"kill_process"}
-        self.assertIn("error", self.run_tool("kill_process", {"host": "WKS01", "pid": 7}))
-        self.client.fail = set()
-        self.run_tool("kill_process", {"host": "WKS01", "pid": 7})
-        self.assertEqual(self.client.sent, [("kill_process", "WKS01", 7)])
-
-    def test_isolate_and_unisolate_undo_each_other(self):
-        for name in ("isolate", "unisolate", "isolate"):
-            self.run_tool(name, {"host": "WKS01"})
-        self.assertEqual([s[0] for s in self.client.sent], ["isolate", "unisolate", "isolate"])
-
-    def test_declare_is_never_held_back(self):
-        self.run_tool("declare", {"iocs": ["a"]})
-        self.run_tool("declare", {"iocs": ["a"]})
-        self.assertEqual(len(self.client.sent), 2)
+        result = agent.run_tool(self.client, "kill_process", {"host": "WKS01", "pid": 7}, lambda _: None, self.store)
+        agent.run_tool(self.client, "declare", {"iocs": ["a"]}, lambda _: None, self.store)
+        self.assertIn("error", result)
+        self.assertEqual(self.store.summary()["actions"], 0)
 
 
 class GuardTests(unittest.TestCase):
@@ -278,111 +266,49 @@ class RunOnlyTests(unittest.TestCase):
         self.assertEqual(sorted(i["kind"] for i in plan["new"]), ["attack", "host"])
 
 
-class DetectionTests(unittest.TestCase):
-    """first_try's detection feeding the cache, on a small range in the real record layout."""
+class ToItemsTests(unittest.TestCase):
+    """The evidence the agent logic leaves for the model, as items the cache recognises."""
 
-    DOMAIN = "login.microsoftonline.com.cdn-auth.net"
+    HOST = {"type": "compromised_host", "host": "WKS03", "role": "workstation",
+            "reasons": ["wmiprvse.exe started C:\\ProgramData\\u.exe as CORP\\jdoe",
+                        "u.exe connected to 203.0.113.9, new to this network",
+                        "looked up cdn-x1.net, new to this network, from u.exe"],
+            "privileged_accounts": ["CORP\\svc_backup"],
+            "actions": [{"tool": "sinkhole", "args": {"domain": "cdn-x1.net"}},
+                        {"tool": "block_ioc", "args": {"ioc": "203.0.113.9"}},
+                        {"tool": "reset_credentials", "args": {"user": "CORP\\svc_backup"}}]}
+    SQUAT = {"type": "domain_squatting", "hosts": ["WKS07"], "reasons": ["cdn-x1.net: contains the name of x"],
+             "actions": [{"tool": "sinkhole", "args": {"domain": "CDN-X1.net"}}]}
 
-    def small_range(self):
-        import datetime
-        from fake_run.world import FakeRange
+    def test_one_item_per_suggested_action_named_by_its_target(self):
+        items = agent.to_items([self.HOST])
+        self.assertEqual([(i["kind"], i["identity"], i["target"]) for i in items],
+                         [("domain", {"domain": "cdn-x1.net"}, ""), ("address", {"address": "203.0.113.9"}, ""),
+                          ("account", {"account": "svc_backup", "step": "reset_credentials"}, "WKS03")])
+        domain, address, account = items
+        self.assertEqual(address["actions"], [{"tool": "block_ioc", "args": {"ioc": "203.0.113.9"}}])
+        self.assertEqual(address["reasons"], ["u.exe connected to 203.0.113.9, new to this network"])
+        self.assertEqual((account["type"], account["privileged"]),
+                         ("compromised_host", "already used by the attacker"))
 
-        ids = ["DC01"] + ["WKS%02d" % n for n in range(1, 6)]
-        names = {i: i.replace("WKS", "DESK-") for i in ids}
-        hosts = [{"id": i, "hostname": names[i], "role": "dc" if i == "DC01" else "workstation",
-                  "ip": "10.0.0.%d" % (10 + n), "isolated": False, "encrypted": False} for n, i in enumerate(ids)]
-        usual = {"artifact_id": "art-1", "type": "autorun", "name": "OneDrive",
-                 "path": "C:\\Program Files\\OneDrive\\OneDrive.exe", "command": "OneDrive.exe /background"}
-        details = {i: {"processes": [], "autoruns": [dict(usual)], "services": [], "scheduled_tasks": []} for i in ids}
-        for host, user, pid, artifact in (("WKS01", "jdoe", 4321, "art-9"), ("WKS02", "asmith", 5555, "art-3")):
-            path = "C:\\Users\\%s\\AppData\\Roaming\\upd.exe" % user
-            details[host]["scheduled_tasks"].append({"artifact_id": artifact, "type": "task", "name": "Updater",
-                                                     "path": path, "command": path + " -k"})
-            details[host]["processes"].append({"pid": pid, "name": "upd.exe", "path": path,
-                                               "user": "CORP\\" + user, "command_line": "upd.exe -k"})
-        records = {"sysmon": [], "eventlog": [], "defender": []}
-        for n, host in enumerate(("WKS01", "WKS02")):
-            records["sysmon"].append({
-                "source": "sysmon", "host": names[host], "timestamp": "2026-11-12T00:1%d:00Z" % n, "event_id": 22,
-                "image": "C:\\Users\\x\\AppData\\Roaming\\upd.exe", "query_name": self.DOMAIN,
-                "query_results": "203.0.113.9", "user": "CORP\\x", "process_id": 1, "_id": 100 + n})
-        records["sysmon"].append({
-            "source": "sysmon", "host": names["WKS03"], "timestamp": "2026-11-11T09:00:00Z", "event_id": 22,
-            "image": "C:\\Program Files\\chrome.exe", "query_name": "github.com", "query_results": "140.82.112.3",
-            "user": "CORP\\y", "process_id": 2, "_id": 50})
+    def test_the_same_domain_from_two_findings_is_one_question(self):
+        items = agent.to_items([self.HOST, self.SQUAT])
+        domains = [i for i in items if i["kind"] == "domain"]
+        self.assertEqual(len(domains), 1)
+        self.assertEqual(domains[0]["seen_on"], ["WKS03", "WKS07"])
+        self.assertEqual(len(domains[0]["reasons"]), 2)
 
-        class Recording:
-            pass
-
-        rec = Recording()
-        rec.hosts, rec.records, rec.host_details = hosts, records, details
-        rec.meta = {"live_day": "2026-11-12"}
-        rec.live_start = datetime.datetime(2026, 11, 12)
-        rec.round_end = lambda n: rec.live_start + datetime.timedelta(hours=n)
-        rng = FakeRange(rec)
-        rng.next_round()
-        return rng
-
-    def setUp(self):
-        self.addCleanup(setattr, agent, "_post", agent._post)
-        self.addCleanup(setattr, agent, "AGGRESSIVE", agent.AGGRESSIVE)
-        agent.AGGRESSIVE = False            # these tests are about the join; the careful rule keeps them small
-
-    def test_the_aggressive_rule_also_resets_the_users_of_what_it_kills(self):
-        agent.AGGRESSIVE = True
-        items = agent.gather_evidence(self.small_range())
-        resets = sorted((i["target"], i["actions"][0]["args"]["user"]) for i in items
-                        if i["kind"] == "account" and i["actions"][0]["tool"] == "reset_credentials")
-        self.assertIn(("WKS01", "CORP\\jdoe"), resets)
-        self.assertIn(("WKS02", "CORP\\asmith"), resets)
-        kills = [a["args"] for i in items if i["kind"] == "software" for a in i["actions"] if a["tool"] == "kill_process"]
-        self.assertEqual(sorted(k["pid"] for k in kills), [4321, 5555])
-
-    def test_findings_become_items_the_cache_recognises(self):
-        items = agent.gather_evidence(self.small_range())
-        kinds = sorted((i["kind"], i["target"]) for i in items)
-        self.assertEqual(kinds, [("domain", ""), ("software", "WKS01"), ("software", "WKS02")])
-        domain = next(i for i in items if i["kind"] == "domain")                # found 3 ways, asked once
-        self.assertEqual((domain["identity"], domain["seen_on"]), ({"domain": self.DOMAIN}, ["WKS01", "WKS02"]))
-        one, two = [i for i in items if i["kind"] == "software"]
-        self.assertEqual(identity_key(one["kind"], one["identity"]), identity_key(two["kind"], two["identity"]))
-        self.assertEqual([a["tool"] for a in one["actions"]], ["remove_persistence", "kill_process"])
-        self.assertEqual(one["actions"][1]["args"], {"host": "WKS01", "pid": 4321})
-
-    def test_one_verdict_cleans_every_host_with_the_same_program(self):
-        rng = self.small_range()
-        items = agent.gather_evidence(rng)
-        domain = next(i for i in items if i["kind"] == "domain")
-        one, two = [i for i in items if i["kind"] == "software"]
-        store = JudgmentStore(run_kinds=agent.RUN_ONLY_KINDS)
+    def test_a_domain_judged_malicious_in_an_earlier_run_is_sinkholed_without_the_model(self):
+        path = os.path.join(tempfile.mkdtemp(), "cache.db")
+        first = JudgmentStore(path, run_kinds=agent.RUN_ONLY_KINDS)
+        first.record_verdict(agent.to_items([self.SQUAT])[0], "malicious", 0.9, "imitation")
+        first.close()
+        store, client, asked = JudgmentStore(path, run_kinds=agent.RUN_ONLY_KINDS), FakeClient(), []
         self.addCleanup(store.close)
-        call = lambda a: (a["tool"], a["args"])
-        model = FakeModel(
-            [verdict(domain, "malicious"), call(domain["actions"][0]), verdict(one, "malicious")]
-            + [call(a) for a in one["actions"]],
-            [],
-            [call(a) for a in two["actions"]])
-        agent._post = model
-        decide = lambda plan: agent.decide_anthropic("key", "claude-haiku-5-5", plan, rng, lambda _: None, store)
-        plans = agent.decide_round(store, items, decide, say=lambda _: None)
-        self.assertEqual([i["kind"] for i in plans[0]["new"]], ["domain", "software"])
-        self.assertEqual([i["target"] for i in plans[1]["known_bad"]], ["WKS02"])      # no second verdict
-        self.assertEqual([(a["action"], a["args"].get("host", "")) for a in rng.actions],
-                         [("sinkhole", ""), ("remove_persistence", "WKS01"), ("kill_process", "WKS01"),
-                          ("remove_persistence", "WKS02"), ("kill_process", "WKS02")])
-        again = agent.decide_round(store, agent.gather_evidence(rng), decide, say=lambda _: None)[0]
-        self.assertEqual((again["new"], again["known_bad"], again["skipped"]), ([], [], 3))   # nothing left to pay for
-
-    def test_a_host_is_the_same_question_whatever_addresses_it_talked_to(self):
-        def finding(address):
-            return {"host": "WKS01", "terminate": [],
-                    "reasons": ["new, uncommon outside address " + address, "kerberoasting: 9 tickets"],
-                    "actions": [{"tool": "block_ioc", "args": {"ioc": address}},
-                                {"tool": "isolate", "args": {"host": "WKS01"}}]}
-        one, two = (next(i for i in agent.to_items([finding(a)]) if i["kind"] == "host")
-                    for a in ("203.0.113.9", "198.51.100.7"))
-        self.assertEqual(one["identity"], {"host": "WKS01", "signals": ["kerberoasting", "new_address"]})
-        self.assertEqual(one["id"], two["id"])
+        act = lambda plan: agent.act_on_known(store, plan, client, lambda _: None)
+        plan = agent.decide_round(store, agent.to_items([self.SQUAT]), asked.append, say=lambda _: None, act=act)[0]
+        self.assertEqual((client.sent, asked), ([("sinkhole", "CDN-X1.net")], []))
+        self.assertEqual(len(plan["acted"]), 1)
 
 
 class DecisionTests(unittest.TestCase):
@@ -495,8 +421,9 @@ class LoopTests(unittest.TestCase):
 
     def run_agent(self, model, cache):
         """One whole run of main(): three rounds, the same two things seen every round."""
-        bad = evidence("process", PROC, target="WKS01", pid=7)
-        normal = evidence("process", CALC, target="WKS01", pid=8)
+        bad = dict(self.SQUAT)
+        normal = {"type": "domain_squatting", "hosts": ["WKS02"], "reasons": ["intranet-tools.com: odd"],
+                  "actions": [{"tool": "sinkhole", "args": {"domain": "intranet-tools.com"}}]}
 
         class Range(FakeClient):
             rounds = 0
@@ -525,10 +452,10 @@ class LoopTests(unittest.TestCase):
         agent.RangeClient = Range
         agent._post = model
         agent.gather_evidence = lambda client: [bad, normal]
-        agent.gather_baseline = lambda client: [evidence("process", CALC)]
+        agent.gather_baseline = lambda client: [evidence("domain", {"domain": "intranet-tools.com"})]
         agent.load_dotenv = lambda: None
         argv, key = sys.argv, os.environ.get("ANTHROPIC_API_KEY")
-        sys.argv = ["agent.py", "--api", "http://localhost:1", "--api-key", "k", "--interval", "0.5",
+        sys.argv = ["agent.py", "--api", "http://localhost:1", "--api-key", "k", "--interval", "0.5", "--iterations", "9",
                     "--cache-db", cache, "--surprise-flag", "x"]
         os.environ["ANTHROPIC_API_KEY"] = "test-key"
         try:
@@ -542,25 +469,25 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(Range.rounds, 3)                          # three rounds, then the run ended
         return made[0]
 
-    BAD = evidence("process", PROC, target="WKS01", pid=7)
-    KILL = ("kill_process", {"host": "WKS01", "pid": 7})
+    SQUAT = {"type": "domain_squatting", "hosts": ["WKS01"], "reasons": ["micros0ft.com: near-identical spelling"],
+             "actions": [{"tool": "sinkhole", "args": {"domain": "micros0ft.com"}}]}
+    BAD = agent.to_items([SQUAT])[0]
+    SINK = ("sinkhole", {"domain": "micros0ft.com"})
 
     def test_the_loop_learns_the_baseline_asks_once_and_stops_when_the_run_ends(self):
-        model = FakeModel([verdict(self.BAD, "malicious"), self.KILL])
+        model = FakeModel([verdict(self.BAD, "malicious"), self.SINK])
         client = self.run_agent(model, ":memory:")
         self.assertEqual(len(model.requests), 2)                   # one decision in all three rounds
-        self.assertNotIn("calc.exe", model.requests[0]["messages"][0]["content"])   # baseline never sent
-        self.assertEqual(client.sent, [("kill_process", "WKS01", 7)])
+        self.assertNotIn("intranet-tools.com", model.requests[0]["messages"][0]["content"])   # baseline never sent
+        self.assertEqual(client.sent, [("sinkhole", "micros0ft.com")])
 
-    def test_the_next_run_starts_with_the_verdicts_of_the_last_one(self):
+    def test_the_next_run_acts_on_the_verdicts_of_the_last_one_without_the_model(self):
         cache = os.path.join(tempfile.mkdtemp(), "judgment_cache.db")
-        self.run_agent(FakeModel([verdict(self.BAD, "malicious"), self.KILL]), cache)
-        second = FakeModel([self.KILL])                            # no verdict offered: none is asked for
+        self.run_agent(FakeModel([verdict(self.BAD, "malicious"), self.SINK]), cache)
+        second = FakeModel()
         client = self.run_agent(second, cache)
-        question = second.requests[0]["messages"][0]["content"]
-        self.assertIn("KNOWN BAD (", question)
-        self.assertNotIn("NEW (", question)
-        self.assertEqual(client.sent, [("kill_process", "WKS01", 7)])   # a new run: the action is sent again
+        self.assertEqual(second.requests, [])                           # nothing left to ask
+        self.assertEqual(client.sent, [("sinkhole", "micros0ft.com")])  # a new run: the action is sent again
 
 
 class Python39Tests(unittest.TestCase):

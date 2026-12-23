@@ -202,7 +202,7 @@ class FakeRange:
         return {"total": sum(by_day.values()), "by_day": by_day}
 
     def logs(self, kind, host=None, event_id=None, since=None, until=None, contains=None, limit=100, offset=0,
-             count_only=False, **_ignored):
+             count_only=False, group_by=None, **_ignored):
         if limit > PAGE_LIMIT:
             raise RangeError("GET /logs/%s -> HTTP 422: limit should be less than or equal to %d" % (kind, PAGE_LIMIT))
         rows = [r for r in self.rec.records.get(kind, ())
@@ -213,8 +213,14 @@ class FakeRange:
         page = [] if count_only else [_public(r) for r in rows[offset:offset + limit]]
         more = offset + len(page) < len(rows) and not count_only
         self._asked("logs %s%s" % (kind, "" if event_id is None else " event %s" % event_id), len(page))
-        return {"count": len(rows), "returned": len(page), "offset": offset,
-                "next_offset": offset + len(page) if more else None, "results": page}
+        answer = {"count": len(rows), "returned": len(page), "offset": offset,
+                  "next_offset": offset + len(page) if more else None, "results": page}
+        if group_by:                    # how many matching records carry each value of that field
+            groups = {}
+            for r in rows:
+                groups[str(r.get(group_by))] = groups.get(str(r.get(group_by)), 0) + 1
+            answer["groups"] = groups
+        return answer
 
     def logs_latest(self, kind, n=200, **filters):
         total = self.logs(kind, count_only=True, **filters)["count"]

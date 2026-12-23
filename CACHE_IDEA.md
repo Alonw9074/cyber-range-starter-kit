@@ -7,31 +7,31 @@ verdicts are saved in a file, so the next run starts with what the last one lear
 Everything is in `agent.py` (the starter-kit skeleton plus the cache). It is still one file,
 standard library only (`sqlite3`), and parses as Python 3.9.
 
-## On branch `first_try_with_db`: the cache joined to a real detection
+## On branch `first_try_with_db`: the cache around the team's agent logic
 
-This branch is `first_try` (the detection in `starter_kit/skeleton_agent.py`) merged with
-`test_db_idea` (the cache). `agent.py` now holds both, so it can be submitted on its own:
+`agent.py` holds two parts, so it can be submitted on its own:
 
-- `detect()` is the first_try detection, copied unchanged. There are two copies of it until
-  the team settles on one file.
-- `to_items()` turns each finding into cache items, split by what the suggested action is
-  aimed at. Each item keeps the finding's reasons and its own suggested actions.
+- The agent logic of branch `merged` (`starter_kit/skeleton_agent.py` there), unchanged: how
+  it reads the logs, what it detects, its limits on actions, and the urgent actions it takes
+  itself with no model call (`act_now`: evict a confirmed host, disable a backdoor account,
+  isolate untouched workstations once encryption runs).
+- The cache, around the model step only. `to_items()` turns the evidence that is left for
+  the model into cache items, one per suggested action.
 
 | Item | Identity | Verdict kept |
 | --- | --- | --- |
 | `domain` | the domain to sinkhole | between runs |
 | `address` | the outside address to block | between runs |
-| `software` | the program signatures to remove or kill | between runs |
-| `host` | the host and the kinds of signal on it | this run only |
-| `attack` | the attack and the account | this run only |
-| `account` | the account the attacker created | this run only |
+| `account` | the account to reset or disable | this run only |
+| `host` | any other action aimed at one host | this run only |
 
-- An item the cache already knows to be malicious runs its suggested actions at once, with
+- An item the cache already knows to be malicious runs its suggested action at once, with
   no model call (`act_on_known`, switch `AUTO_ACT`). This also holds for a verdict saved by
   an earlier run. Items judged only suspicious, and items where an action failed, still go
-  to the model. **This step was pushed without being run or tested.**
-- first_try's limits on actions are kept: never `shutdown_all`, `isolate` only a workstation.
-- The system prompt is first_try's, with the verdict step added.
+  to the model.
+- Whether an action is repeated is decided by the agent logic (`_pending`). The cache only
+  keeps a record of the actions of the run.
+- The system prompt is the merged branch's, with the verdict step added.
 
 The numbers under "The fake run" below were measured on `test_db_idea` with its demo
 detection and an earlier copy of the example range. They do not describe this branch.
