@@ -45,6 +45,38 @@ more address, contacted after the channel was already cut, was blocked and judge
 Still untested: an attack that has already spread to several machines, and a range that really
 answers 403 (all runs used `--bonus` on the ordinary range).
 
+After those runs the team's newest logic (branch `capit`, `19c6a6d`) was merged in:
+
+- Passwords the attacker used are reset only if evicting it did not end the run within 10 seconds.
+  A reset evicts nobody; in the 77.5 run the one reset cost 5.6 points, enough to pass 80.
+- The attack day is the day after the last full day, so an attack that runs past midnight is
+  still seen from its start.
+- The first round sends its lookups in earlier days all at once.
+- A switched-off experiment of the team (`DC_LAST_RESORT=1`) came along; it isolates, so it does
+  nothing in bonus mode.
+
+And one change of this branch: when an action is first refused with 403, the agent plans again in
+the same round with the allowed actions instead of waiting for the next round.
+
+Three live runs of the merged version, without `--bonus`: the five removed actions were answered
+with 403 before they reached the range, so the agent had to find the restriction out by itself. It
+did, every time, in the round of its first action.
+
+- **72.3, attacker stalled, not evicted.** Excel on a workstation; the attacker spread by WMI to two
+  more workstations, the file server and the domain controller, and 5 passwords were lost. In this
+  run the implant called out under a browser's name (`firefox.exe`, `msedge.exe`), six times in the
+  hour after its download, to a second address. The agent skips browsers, so that address stayed
+  open until the file server used it under `svchost.exe`. **Not fixed in this commit.**
+- **99.6, evicted.** Web server, 3 actions, all effective.
+- **99.4, evicted.** Workstation, 3 actions, all effective.
+
+The range gives a team no switch for the difficulty level or the restricted toolkit and does not
+report its level, so the level of these runs is whatever the organizers have set.
+
+Kept on purpose: blocking every address an infected host contacts after its download. On the web
+server that cost about 1 point per run for one harmless address, but the bonus only asks for 80,
+and a missed channel address costs the eviction (about 20 points).
+
 ## On branch `cache_only`
 
 `agent.py` here is the agent logic of branch `capit` at commit `985702a`, plus the cache of

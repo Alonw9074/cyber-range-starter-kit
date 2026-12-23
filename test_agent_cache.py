@@ -161,11 +161,14 @@ class FootholdTests(unittest.TestCase):
     def test_once_encryption_runs_only_servers_are_cut_off(self):
         hosts = [dict(h, encrypted=(h["id"] == "DC01")) for h in self.HOSTS]
         self.client.hosts = lambda: hosts
-        found = agent._rollout(self.client, self.st, set())
+        found = agent._rollout(self.client, self.st, set(), {})
         self.assertEqual([a["args"]["host"] for item in found for a in item["actions"]], ["SRV-WEB"])
 
     def test_only_an_account_the_attacker_logged_on_with_is_reset_and_no_service_account(self):
         host = self.confirmed("remote execution", stolen={"CORP\\Administrator": 5.0, "CORP\\svc_srvadmin": 5.0})
+        # a reset evicts nobody: it waits, in case evicting the attacker already ended the run
+        self.assertEqual(self.actions({"WKS01": host}), [])
+        self.st[("stolen", agent._short("CORP\\Administrator"))] -= agent.RESET_WAIT
         self.assertEqual(self.actions({"WKS01": host}), [("reset_credentials", {"user": "CORP\\Administrator"})])
         self.assertEqual(agent.refusal(self.client, "reset_credentials", {"user": "CORP\\Administrator"}), "")
         self.assertIn("only accounts", agent.refusal(self.client, "reset_credentials", {"user": "CORP\\bwilson3"}))
@@ -273,8 +276,18 @@ class RestrictedToolkitTests(FootholdTests):
         agent.REMOVED.update(agent.REMOVABLE)
         self.st["rows"] = {4720: [{"timestamp": self.STEP, "target_user": "CORP\\svc_update"}],
                            4732: [{"timestamp": self.STEP, "member": "CORP\\svc_update", "group": "Administrators"}]}
+        # the attacker's own account is not a stolen one: no waiting
         self.assertEqual(self.actions({}), [("reset_credentials", {"user": "CORP\\svc_update"})])
         self.assertEqual(agent.refusal(self.client, "reset_credentials", {"user": "CORP\\svc_update"}), "")
+
+
+class AttackDayTests(unittest.TestCase):
+    def test_the_attack_day_is_the_day_after_the_last_full_one(self):
+        full = {"2026-11-09": 9000, "2026-11-10": 9100, "2026-11-11": 8900}
+        self.assertEqual(agent.live_day(full), "2026-11-12")                      # right after a reset
+        self.assertEqual(agent.live_day({**full, "2026-11-12": 300}), "2026-11-12")
+        # past midnight there are two short days: the attack began on the first
+        self.assertEqual(agent.live_day({**full, "2026-11-12": 300, "2026-11-13": 40}), "2026-11-12")
 
 
 class RunCacheTests(unittest.TestCase):

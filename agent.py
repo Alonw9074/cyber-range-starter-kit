@@ -161,7 +161,7 @@ def refusal(client, name, args):
                      if target in (str(h["id"]).lower(), str(h.get("hostname")).lower())), {})
         # a server only when the detection code itself decided to, see _cut_off()
         # This branch: a workstation is never isolated, by the detection or by the model.
-        if not (_is_server(host) and host["id"] in STATE.get("cut", ())):
+        if not ((_is_server(host) or STATE.get("dc_cut")) and host["id"] in STATE.get("cut", ())):
             return f"only a server the detection code chose may be isolated (role: {host.get('role')})"
     return ""
 
@@ -258,6 +258,13 @@ SURGICAL_GRACE = 10
 # Every infected machine fetched its second stage this way, in all 12 recorded attacks. Zeek logs the
 # request with a browser name that none of 45,000 normal requests used.
 STAGE2_AGENT = "MSIE 7.0"
+# Seconds between evicting the attacker and resetting the accounts it used. Runs we had already won
+# went on for up to 6.4 seconds after the eviction, so a shorter wait would not avoid the resets.
+RESET_WAIT = 10
+# EXPERIMENT, off unless DC_LAST_RESORT=1 is set: once the attacker holds the domain controller and has
+# linked a group policy, isolate the domain controller instead of every other machine. Every run that
+# got that far was lost, with 25 to 37 points. Not yet known whether this scores better.
+DC_LAST_RESORT = os.environ.get("DC_LAST_RESORT") == "1"
 REWRITE_AFTER = 60          # log seconds: anything the attacker does later than this is a new step
 CHAIN_WINDOW = 300          # seconds between a document's script and the autostart entry it writes
 # Signs that the attacker is past its first step: too late to wait, isolate at once.
@@ -360,16 +367,15 @@ def mark_done(tool, args):
 
 # -- reading logs economically ---------------------------------------------------------
 def live_day(by_day):
-    """The day the attack runs on.
+    """The day the attack started: the day after the last full baseline day.
 
-    Right after a reset only the full baseline days exist, so the newest day is NOT the live one
-    yet: it is the day after. Taking the newest blindly makes normal logs look like the attack.
+    Right after a reset only the full baseline days exist, so the newest day is NOT the live one yet.
+    And an attack can run past midnight: then there are two short days, and taking the newest would
+    hide everything the attacker did on the first (practice run 22).
     """
-    newest = max(by_day)
-    earlier = [n for day, n in by_day.items() if day != newest]
-    if earlier and by_day[newest] < statistics.median(earlier) / 2:
-        return newest
-    return (datetime.strptime(newest, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
+    half = statistics.median(by_day.values()) / 2
+    last_full = max(day for day, n in by_day.items() if n >= half)
+    return (datetime.strptime(last_full, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
 
 
 def _state(client):
@@ -439,30 +445,37 @@ def _refresh(client, st):
         return kind, client.logs(kind, since=st["live"], group_by="event_id",
                                  count_only=True).get("groups", {})
 
-    with ThreadPoolExecutor(max_workers=8) as pool:
+    with ThreadPoolExecutor(max_workers=12) as pool:
         for kind, counts in pool.map(groups, WANTED):
             for event_id in WANTED[kind]:
                 st["latest"][(kind, event_id)] = counts.get(str(event_id), 0)
         trigger = _changed(st, "trigger")
-        _store(client, st, pool, trigger)
         # st["hot"]: the event that would confirm a suspected host can arrive a moment after the
         # one that raised the suspicion, so do not wait for the timer.
         due = st["hot"] or time.time() - st["noisy_at"] >= NOISY_EVERY \
             or any(event_id in ALERT for _, event_id, _ in trigger)
-        if any(event_id == 4698 for _, event_id, _ in trigger):
-            tasks = {r["_id"]: r for r in st["rows"][4698]}
-            due = due or any(_is_person(r.get("subject_user"))
-                             for i, r in tasks.items() if i not in st["tasks"])
-            st["tasks"] = set(tasks)
         # Restricted toolkit: the command channel is the only thing left to cut, and it shows in the
         # lookups, the connections and the second-stage download. Read them every round, all at
         # once: in the first live run a slower read let the attacker reach its next step.
         hunting = bool(REMOVED) and bool(st.get("infected"))
-        if due or hunting:
+
+        def noisy(first=()):
             stage2 = pool.submit(_fetch, client, "network", since=st["live"], contains=STAGE2_AGENT)
-            _store(client, st, pool, _changed(st, "noisy") + (_changed(st, "slow") if hunting else []))
+            _store(client, st, pool, [*first, *_changed(st, "noisy"),
+                                      *(_changed(st, "slow") if hunting else [])])
             st["rows"]["stage2"] = stage2.result()
             st["noisy_at"] = time.time()
+
+        if due or hunting:
+            noisy(trigger)                  # all at once: a second wave costs half a second
+        else:
+            _store(client, st, pool, trigger)
+        if any(event_id == 4698 for _, event_id, _ in trigger):
+            tasks = {r["_id"]: r for r in st["rows"][4698]}
+            by_user = any(_is_person(r.get("subject_user")) for i, r in tasks.items() if i not in st["tasks"])
+            st["tasks"] = set(tasks)
+            if by_user and not (due or hunting):
+                noisy()
 
 
 def _slow_due(st, confirmed):
@@ -518,11 +531,37 @@ def _ever(client, st, event_id, path, **wanted):
     """
     key = ("ever", event_id, tuple(sorted(wanted.items())))
     if key not in st["seen"]:
+        if st.get("ask") is not None:       # collect the questions, see _suspects()
+            st["ask"][key] = (event_id, path, wanted)
+            return True
         rows = _fetch(client, "sysmon", event_id=event_id, contains=str(path).split("\\")[-1],
                       until=st["before"])
         st["seen"][key] = any(all(_base(r.get(field)) == name for field, name in wanted.items())
                               for r in rows)
     return st["seen"][key]
+
+
+def _suspects(client, st):
+    """_suspect_hosts(), with the lookups in earlier days sent all at once.
+
+    One after another they took about 2 s when the attacker already held several machines. A practice
+    run was lost to a group policy linked during that first round.
+    """
+    for _ in range(4):                      # an answer can raise a new question, rarely more than once
+        st["ask"] = {}
+        try:
+            hosts = _suspect_hosts(client, st)
+        finally:
+            ask, st["ask"] = st["ask"], None
+        if not ask:
+            return hosts
+        try:
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                list(pool.map(lambda q: _ever(client, st, q[0], q[1], **q[2]), ask.values()))
+        except RangeError as e:             # go on with the signs that need no lookup
+            print(f"  [detect] lookup in earlier days failed: {e}", flush=True)
+            return hosts
+    return _suspect_hosts(client, st)
 
 
 # -- 1. autostart persistence, and the other signs that confirm a host -------------------
@@ -1040,7 +1079,20 @@ def _note(st, text):
         print("  [detect] " + text)
 
 
-def _rollout(client, st, offered):
+def _last_resort(st, hosts, suspects):
+    """Domain controllers to isolate instead of everything else, see DC_LAST_RESORT; [] if it is not time."""
+    is_dc = lambda h: str(h.get("role")).lower() == "dc"
+    hit = [h for h in hosts if h.get("encrypted")]
+    linked = any(str(r.get("attribute", "")).lower() == "gplink" for r in st["rows"].get(5136, []))
+    held = [h["id"] for h in hosts if is_dc(h) and h["id"] in suspects and suspects[h["id"]].confirmed]
+    if not DC_LAST_RESORT or not held or not (linked or hit) or not all(is_dc(h) for h in hit):
+        return []                       # also once another machine is hit: then isolate everything
+    st["cut"] |= set(held)              # lets refusal() accept them
+    st["dc_cut"] = True
+    return held
+
+
+def _rollout(client, st, offered, suspects):
     """Once encryption is really running, cut off every machine it has not reached yet.
 
     It hits one host at a time, the domain controller first, then the servers, then the workstations,
@@ -1053,6 +1105,11 @@ def _rollout(client, st, offered):
         return []
     hosts = client.hosts()
     hit = [h["id"] for h in hosts if h.get("encrypted")]
+    last = _last_resort(st, hosts, suspects)
+    if last:
+        actions = _pending([("isolate", {"host": h}, ONCE) for h in last], offered)
+        return [{"type": "ransomware_rollout", "reasons": ["the ransomware spreads from a domain controller the "
+                 "attacker holds"], "actions": [dict(x, urgent=True) for x in actions]}] if actions else []
     if hit:
         why = f"{len(hit)} host(s) already encrypted"
     elif (st["rows"].get(5136) or st["rows"].get(5137)) and any(
@@ -1272,8 +1329,12 @@ def _urgent(client, st, suspects, offered):
         # a premature privileged reset is penalised twice.
         # Server service accounts are left alone: the attacker used each one once and moved on, and
         # nearly every such reset was judged off target and cost points for the disruption.
+        # And only if evicting did not end the run: a reset evicts nobody, and in three practice runs
+        # every reset sent along with the eviction was judged off target (5.9 points for one admin).
+        now = time.time()
         actions += [("reset_credentials", {"user": u}, ONCE) for u in sorted(host.stolen)
-                    if not _short(u).startswith("svc")]
+                    if not _short(u).startswith("svc")
+                    and now - st.setdefault(("stolen", _short(u)), now) >= RESET_WAIT]
         actions = _pending(actions, offered)
         if actions:
             items.append({"type": "compromised_host", "host": host_id, "role": info.get("role"),
@@ -1337,7 +1398,7 @@ def gather_evidence(client):
     clock = time.time()
     _refresh(client, st)
     st["times"]["read"] = time.time() - clock
-    suspects = _suspect_hosts(client, st)
+    suspects = _suspects(client, st)
     confirmed = sum(h.confirmed for h in suspects.values())
     if confirmed > len(st["hosts"]) / 2:
         # more likely a rule misfiring in this world than an attacker on most of the network
@@ -1351,7 +1412,7 @@ def gather_evidence(client):
                     for host_id, h in suspects.items() if not h.confirmed for entry in h.entries)
     st["unsure"] = any(not h.confirmed and any(w >= 2 for w, _ in h.signals.values()) for h in suspects.values())
     st["waiting"] = False
-    urgent = _rollout(client, st, offered) + _urgent(client, st, suspects, offered)
+    urgent = _rollout(client, st, offered, suspects) + _urgent(client, st, suspects, offered)
     if urgent:
         _ransomware_warnings(st)
         return urgent
@@ -1665,7 +1726,12 @@ def main():
             began = time.time()
             found = gather_evidence(client)
             looked = time.time()
+            restricted = bool(REMOVED)
             act_now(client, found, print)
+            if REMOVED and not restricted:
+                # An action was just refused: the toolkit is restricted. Plan again at once with
+                # what is left instead of giving the attacker another round.
+                act_now(client, gather_evidence(client), print)
             acted = time.time()
             STATE["background"] = True
             background.offer()
