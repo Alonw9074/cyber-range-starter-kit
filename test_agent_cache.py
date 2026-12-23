@@ -241,6 +241,71 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(client.sent, [("isolate", "WKS01")])
 
 
+class ServerFootholdTests(unittest.TestCase):
+    """Added on this branch: a confirmed server is cut off, and what it exposed is reset."""
+
+    HOSTS = [{"id": "SRV-WEB", "hostname": "SRV-WEB01", "role": "fileserver"},
+             {"id": "DC01", "hostname": "DC01-3", "role": "dc"},
+             {"id": "WKS01", "hostname": "HR-WS-1", "role": "workstation"}]
+
+    class Range(FakeClient):
+        def hosts(self):
+            return ServerFootholdTests.HOSTS
+
+        def host(self, host_id):
+            return {}
+
+        def logs(self, kind, **filters):
+            self.asked = filters
+            return {"results": [{"target_user": "CORP\\Administrator"}] * 3
+                    + [{"target_user": "CORP\\svc_backup"}, {"target_user": "SRV-WEB01$"}]}
+
+    def setUp(self):
+        for name in ("DONE", "TRIGGERS", "EVICTING"):
+            saved = type(getattr(agent, name))(getattr(agent, name))
+            getattr(agent, name).clear()
+            self.addCleanup(getattr(agent, name).update, saved)
+            self.addCleanup(getattr(agent, name).clear)
+        self.client = self.Range()
+        self.st = {"hosts": {h["id"]: h for h in self.HOSTS}, "rows": {}, "said": set(),
+                   "live": "2026-11-12T00:00:00Z", "names": {}}
+
+    def confirmed(self, **facts):
+        host = agent.Host()
+        host.certain = True
+        for name, value in facts.items():
+            setattr(host, name, value)
+        return host
+
+    def actions(self, suspects):
+        return [(a["tool"], a["args"]) for item in agent._urgent(self.client, self.st, suspects, set())
+                for a in item["actions"]]
+
+    def test_a_confirmed_server_is_isolated_and_the_accounts_it_exposed_are_reset(self):
+        found = self.actions({"SRV-WEB": self.confirmed(dumped=5.0, users={"CORP\\svc_web"})})
+        self.assertEqual(found, [("isolate", {"host": "SRV-WEB"}),
+                                 ("reset_credentials", {"user": "CORP\\svc_web"}),
+                                 ("reset_credentials", {"user": "CORP\\Administrator"}),
+                                 ("reset_credentials", {"user": "CORP\\svc_backup"})])
+        self.assertEqual(self.client.asked["host"], "SRV-WEB01")
+        self.assertEqual(agent.refusal(self.client, "isolate", {"host": "SRV-WEB"}), "")
+
+    def test_on_a_workstation_only_the_account_the_code_ran_as_is_reset(self):
+        found = self.actions({"WKS01": self.confirmed(dumped=5.0, users={"CORP\\bwilson3"})})
+        self.assertEqual(found, [("isolate", {"host": "WKS01"}),
+                                 ("reset_credentials", {"user": "CORP\\bwilson3"})])
+        self.assertFalse(hasattr(self.client, "asked"))            # earlier days are not read
+
+    def test_nothing_is_reset_before_lsass_is_read_and_the_dc_is_never_isolated(self):
+        found = self.actions({"DC01": self.confirmed(users={"CORP\\Administrator"})})
+        self.assertEqual(found, [])
+        self.assertIn("only workstations", agent.refusal(self.client, "isolate", {"host": "DC01"}))
+
+    def test_a_server_the_detection_did_not_confirm_may_not_be_isolated(self):
+        self.assertIn("only workstations", agent.refusal(self.client, "isolate", {"host": "SRV-WEB01"}))
+        self.assertEqual(agent.refusal(self.client, "isolate", {"host": "HR-WS-1"}), "")
+
+
 class RunOnlyTests(unittest.TestCase):
     """Verdicts about one range (a host, an account) are not carried into the next run."""
 

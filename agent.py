@@ -2,8 +2,10 @@
 Standard library only, one file.
 
 Two parts put together:
-  - the agent logic of branch `merged` (starter_kit/skeleton_agent.py there), unchanged: how it
-    reads the logs, what it detects, and the urgent actions it takes itself (act_now).
+  - the agent logic of branch `merged` (starter_kit/skeleton_agent.py there): how it reads the
+    logs, what it detects, and the urgent actions it takes itself (act_now). Two additions,
+    marked "Added on this branch": a confirmed server other than the domain controller is
+    isolated, and once lsass is read on a confirmed host the accounts that log on to it are reset.
   - the judgment cache: what is left for the model goes through a small SQLite database of the
     model's own verdicts first. An item it already judged is not sent again, an item it judged
     malicious has its action run at once, and the verdicts on domains and addresses are saved
@@ -400,8 +402,8 @@ SYSTEM = (
     "EVIDENCE FORMAT. Each item has a `type`, the `reasons` it was raised, and `actions`: ready-made "
     "tool calls whose arguments (host, artifact_id, pid, domain, ioc, user) were taken from the logs.\n"
     "- compromised_host: at least two independent signals agree on this host. It has already been "
-    "evicted automatically (isolated if a workstation, processes killed, persistence removed); you "
-    "decide the follow-up listed.\n"
+    "evicted automatically (isolated if a workstation, processes killed, persistence removed, the "
+    "accounts used to get in reset); you decide the follow-up listed.\n"
     "- domain_squatting: a looked-up domain imitates a domain this network really uses.\n"
     "- random_domain: a compromised host looked up a machine-generated name.\n"
     "- external_recon: an outside address is scanning the network, per the firewall log.\n"
@@ -415,9 +417,8 @@ SYSTEM = (
     "host payloads there, and the detection has checked that no other machine here uses that exact "
     "name. Use block_ioc only for the addresses listed: other "
     "addresses the attacker used are shared with legitimate services and must not be blocked.\n"
-    "- reset_credentials only for accounts listed in `actions`. An account marked privileged is "
-    "listed only when the attacker has already used it; never reset any other admin or service "
-    "account, because a premature privileged reset is penalised twice.\n"
+    "- reset_credentials only for accounts listed in `actions`. Never reset an admin or "
+    "service account that is not listed: a premature privileged reset is penalised twice.\n"
     "- disable_account is for accounts the attacker created.\n"
     "- isolate COSTS business availability and has already been done where it is needed. Do not "
     "isolate, unisolate or shut down anything yourself.\n"
@@ -487,15 +488,27 @@ VERDICT_TOOL = (
     ["evidence_id", "label", "confidence", "rationale"])
 
 
+# Added on this branch, not in the team's logic. In a live run the foothold was a server: killing
+# its processes and removing its autostart entries were marked effective, and the attacker still
+# read lsass there and moved on to the domain controller as CORP\Administrator one step later.
+ISOLATE_SERVERS = True      # a confirmed server that is not the domain controller is cut off too
+MAX_SERVERS = 2             # servers one run may isolate, in case the rule misfires
+RESET_EXPOSED = True        # lsass read on a confirmed host: reset the accounts that log on to it
+MAX_EXPOSED = 6             # accounts reset for one host that way, at most
+EVICTING = set()            # ids of servers the detection itself confirmed; only these may be isolated
+
+
 def refusal(client, name, args):
     """Why this call must never be made, whatever the model says; '' if it may."""
     if name == "shutdown_all":
         return "shutting everything down is never allowed"
     if name == "isolate":
         target = str(args.get("host", "")).lower()
-        role = next((h.get("role") for h in client.hosts()
-                     if target in (str(h["id"]).lower(), str(h.get("hostname")).lower())), None)
-        if role != "workstation":
+        found = next((h for h in client.hosts()
+                      if target in (str(h["id"]).lower(), str(h.get("hostname")).lower())), {})
+        role = found.get("role")
+        confirmed_server = role not in (None, "dc") and str(found.get("id")).lower() in EVICTING
+        if role != "workstation" and not confirmed_server:
             return f"only workstations may be isolated (role: {role})"
     return ""
 
@@ -729,9 +742,6 @@ def _refresh(client, st):
                 st["tasks"] = {r["_id"] for r in rows}
             elif job[1] not in QUIET_TRIGGERS:
                 due = True
-        if st["rows"].get(5136):            # a policy was just changed: watch for the rollout script
-            st["script"] = client.logs("sysmon", event_id=1, contains="SYSVOL", since=st["live"],
-                                       count_only=True).get("count", 0)
         if not due:
             return
         locked = pool.submit(client.logs, "sysmon", event_id=11, contains=".LOCKED",
@@ -743,8 +753,6 @@ def _refresh(client, st):
         for job, rows in pool.map(fetch, noisy):
             store(job, rows)
         st["locked"] = locked.result().get("count", 0)
-        st["script"] = client.logs("sysmon", event_id=1, contains="SYSVOL", since=st["live"],
-                                   count_only=True).get("count", 0)
         st["noisy_at"] = time.time()
 
 
@@ -783,7 +791,7 @@ def _norm(name):
 class Host:
     def __init__(self):
         self.signals = {}               # kind -> (weight, reason)
-        self.entries = {}               # normalised autostart name -> newest write time
+        self.entries = {}               # (inventory list, autostart name) -> newest write time
         self.pids = {}                  # pid -> start time
         self.users = set()              # accounts the malicious code ran as
         self.stolen = {}                # accounts used to get in from another host -> time
@@ -824,7 +832,8 @@ def _suspect_hosts(client, st):
         spread = len(written[_norm(name)])
         note = f", on only {spread} host(s)" if spread <= FEW_HOSTS else ""
         host.add(kind, 2, f"autostart {kind} by a user: {name}{note}")
-        host.entries[_norm(name)] = max(host.entries.get(_norm(name), 0), _seconds(r))
+        key = ("scheduled_tasks" if r.get("task_name") else "autoruns", _norm(name))
+        host.entries[key] = max(host.entries.get(key, 0), _seconds(r))
         host.users.add(r.get("user") or r.get("subject_user"))
 
     # Programs those Run keys point at. Follows the implant wherever it is installed.
@@ -1158,12 +1167,16 @@ def _ransomware_warnings(st):
 
 
 def _artifacts(client, host_id, entries):
-    """Artifact ids on this host whose name matches an entry the attacker wrote."""
+    """Artifact ids on this host that match an entry the attacker wrote, by name AND type.
+
+    The attacker reuses the name of a harmless entry: a Run key it wrote can share its name with
+    a legitimate scheduled task, which must stay.
+    """
     details = client.host(host_id)
-    return [(item["artifact_id"], entries[_norm(item.get("name"))])
-            for kind in ("autoruns", "scheduled_tasks", "services")
+    return [(item["artifact_id"], entries[(kind, _norm(item.get("name")))])
+            for kind in ("autoruns", "scheduled_tasks")
             for item in details.get(kind, [])
-            if item.get("artifact_id") and _norm(item.get("name")) in entries]
+            if item.get("artifact_id") and (kind, _norm(item.get("name"))) in entries]
 
 
 def _pending(actions, seen):
@@ -1185,7 +1198,60 @@ def _note(st, text):
         print("  [detect] " + text)
 
 
-def _urgent(client, st, suspects):
+def _rollout(client, st, offered):
+    """Once encryption is really running, cut off every workstation it has not reached yet.
+
+    It hits one host at a time, so each clean machine isolated early is one saved. Isolating
+    clean machines is expensive, so a prepared group policy alone is not enough: a host must be
+    encrypted, or a machine must be running a SYSVOL script on a day a group policy was changed.
+    """
+    hosts = client.hosts()
+    hit = [h["id"] for h in hosts if h.get("encrypted")]
+    if hit:
+        why = f"{len(hit)} host(s) already encrypted"
+    elif (st["rows"].get(5136) or st["rows"].get(5137)) and any(
+            "\\sysvol\\" in str(r.get("command_line", "")).lower()
+            and _base(r.get("image")) in SCRIPT_HOSTS for r in st["rows"].get(1, [])):
+        why = "machines are running a script pushed by group policy"
+    else:
+        return []
+    actions = _pending([("isolate", {"host": h["id"]}, ONCE) for h in hosts
+                        if h.get("role") == "workstation"
+                        and not h.get("encrypted") and not h.get("isolated")], offered)
+    if not actions:
+        return []
+    return [{"type": "ransomware_rollout", "reasons": [why],
+             "actions": [dict(x, urgent=True) for x in actions]}]
+
+
+def _exposed(client, st, host_id, host):
+    """Accounts whose password was in memory on this host when lsass was read: the ones the
+    malicious code ran as and the ones that logged on to it today. On a server, also the ones
+    that log on to it every day (admin and service accounts keep sessions there).
+
+    Not on a workstation: in a live run the five accounts that had logged on to the foothold
+    workstation on earlier days were all marked off-target; only its own user was exposed."""
+    if st["hosts"].get(host_id, {}).get("role") != "workstation" and ("exposed", host_id) not in st:
+        name = st["hosts"].get(host_id, {}).get("hostname") or host_id
+        try:
+            before = client.logs("eventlog", event_id=4624, host=name, until=st["live"],
+                                 limit=2000).get("results", [])
+        except RangeError:
+            before = []                 # asked again next round
+        else:
+            st[("exposed", host_id)] = Counter(r.get("target_user") for r in before)
+    seen = Counter(st.get(("exposed", host_id), {}))
+    for r in st["rows"].get(4624, []):
+        if _host_id(st, r["host"]) == host_id and _seconds(r) <= host.dumped:
+            seen[r.get("target_user")] += 1
+    accounts = {}
+    for user in list(host.users) + [u for u, _ in seen.most_common()]:
+        if _is_person(user) and _short(user) != "krbtgt":
+            accounts.setdefault(_short(user), user)
+    return list(accounts.values())[:MAX_EXPOSED]
+
+
+def _urgent(client, st, suspects, offered):
     """Evict every confirmed host. Certain and time-critical, so act_now() runs these directly."""
     items = []
     for host_id, host in sorted(suspects.items()):
@@ -1198,6 +1264,13 @@ def _urgent(client, st, suspects):
         actions = []
         if info.get("role") == "workstation":
             actions.append(("isolate", {"host": host_id}, ONCE))        # cuts the attacker off now
+        elif ISOLATE_SERVERS and info.get("role") not in (None, "dc") \
+                and (str(host_id).lower() in EVICTING or len(EVICTING) < MAX_SERVERS):
+            EVICTING.add(str(host_id).lower())                          # lets refusal() pass it
+            actions.append(("isolate", {"host": host_id}, ONCE))
+        if RESET_EXPOSED and host.dumped:       # before the stolen passwords are used elsewhere
+            actions += [("reset_credentials", {"user": u}, ONCE)
+                        for u in _exposed(client, st, host_id, host)]
         actions += [("kill_process", {"host": host_id, "pid": int(pid)}, when)
                     for pid, when in sorted(host.pids.items()) if pid]
         if host.payloads:
@@ -1213,7 +1286,10 @@ def _urgent(client, st, suspects):
                 st[("cleaned", host_id)] = dict(host.entries)
             actions += [("remove_persistence", {"host": host_id, "artifact_id": art}, when)
                         for art, when in st[("arts", host_id)]]
-        actions = _pending(actions, set())
+        # Accounts the attacker has already used to get in here. Never on suspicion alone:
+        # a premature privileged reset is penalised twice.
+        actions += [("reset_credentials", {"user": u}, ONCE) for u in sorted(host.stolen)]
+        actions = _pending(actions, offered)
         if actions:
             items.append({"type": "compromised_host", "host": host_id, "role": info.get("role"),
                           "reasons": sorted(reason for _, reason in host.signals.values()),
@@ -1225,7 +1301,7 @@ def _urgent(client, st, suspects):
     for r in rows.get(4728, []) + rows.get(4732, []):
         member = r.get("member")
         if _short(member) in created and "admin" in str(r.get("group", "")).lower():
-            actions = _pending([("disable_account", {"user": member}, _seconds(r))], set())
+            actions = _pending([("disable_account", {"user": member}, _seconds(r))], offered)
             if actions:
                 items.append({"type": "backdoor_account", "account": member,
                               "reasons": [f"new account {member} added to {r.get('group')}"],
@@ -1233,41 +1309,22 @@ def _urgent(client, st, suspects):
     return items
 
 
-def _rollout(client, st):
-    """Once encryption has started it reaches one host at a time: cut off every workstation not
-    yet hit. Isolating a clean machine costs precision; losing one to encryption costs more."""
-    if not (st.get("locked") or st.get("script")):
-        return []
-    actions = _pending([("isolate", {"host": h["id"]}, ONCE) for h in client.hosts()
-                        if h.get("role") == "workstation"
-                        and not h.get("isolated") and not h.get("encrypted")], set())
-    if not actions:
-        return []
-    return [{"type": "ransomware", "reasons": ["encryption is running"],
-             "actions": [dict(x, urgent=True) for x in actions]}]
-
-
 def act_now(client, evidence, say):
     """Run the urgent actions without waiting for the model; return what is left for it."""
+    def run(action):
+        result = run_tool(client, action["tool"], action["args"], say)
+        if "error" in result:
+            say(f"  [evict] {action['tool']} failed: {result['error']}")
+
     left = []
     for item in evidence:
-        if item["type"] == "ransomware":            # many hosts, and every second counts
-            say(f"  [RANSOMWARE] isolating {len(item['actions'])} untouched workstations")
+        urgent = [x for x in item["actions"] if x.get("urgent")]
+        remaining = [x for x in item["actions"] if not x.get("urgent")]
+        if urgent:
+            say(f"  [evict] {item.get('host') or item['type']}: {'; '.join(item['reasons'])}")
+        if urgent:          # all at once: the attacker's next step is seconds away
             with ThreadPoolExecutor(max_workers=8) as pool:
-                list(pool.map(lambda a: run_tool(client, a["tool"], a["args"], say), item["actions"]))
-            continue
-        remaining = []
-        for action in item["actions"]:
-            if action.get("urgent"):
-                if not remaining and not item.get("_told"):
-                    say(f"  [evict] {item.get('host')}: {'; '.join(item['reasons'])}")
-                    item["_told"] = True
-                result = run_tool(client, action["tool"], action["args"], say)
-                if "error" in result:
-                    say(f"  [evict] {action['tool']} failed: {result['error']}")
-            else:
-                remaining.append(action)
-        item.pop("_told", None)
+                list(pool.map(run, urgent))
         if remaining:
             left.append(dict(item, actions=remaining))
     return left
@@ -1294,11 +1351,8 @@ def gather_evidence(client):
         # more likely a rule misfiring in this world than an attacker on most of the network
         _note(st, f"{confirmed} of {len(st['hosts'])} hosts look compromised; treating that as noise")
         suspects.clear()
-    urgent = _urgent(client, st, suspects)
-    queued = {a["args"].get("host") for item in urgent for a in item["actions"] if a["tool"] == "isolate"}
-    for item in _rollout(client, st):
-        item["actions"] = [a for a in item["actions"] if a["args"]["host"] not in queued]
-        urgent.append(item)
+    offered = set()                     # one action is never listed twice in the same evidence
+    urgent = _rollout(client, st, offered) + _urgent(client, st, suspects, offered)
     if urgent:
         _ransomware_warnings(st)
         return urgent
@@ -1306,7 +1360,6 @@ def gather_evidence(client):
     _ransomware_warnings(st)
     squats, blocks = _destinations(client, st, suspects)
     evidence = []
-    offered = set()                     # one action is never listed twice in the same evidence
 
     for ip, why in sorted(_external_recon(st).items()):
         actions = _pending([("block_ioc", {"ioc": ip}, ONCE)], offered)
@@ -1324,9 +1377,9 @@ def gather_evidence(client):
         if not host.confirmed:
             continue
         actions = [(tool, args, when) for tool, args, when, _ in blocks.get(host_id, [])]
-        # Reset what the attacker used, or what it could read once lsass was dumped here.
-        # Privileged accounts only after actual use: a premature reset is penalised twice.
-        resets = dict(host.stolen)
+        # Ordinary accounts it could read once lsass was dumped here. Accounts it has actually
+        # used were already reset by _urgent().
+        resets = {}
         if host.dumped:
             for user in host.users:
                 if not _is_privileged(user) and _short(user) in _known_accounts(client, st):
@@ -1339,7 +1392,6 @@ def gather_evidence(client):
                 "role": st["hosts"].get(host_id, {}).get("role"),
                 "reasons": sorted(r for _, r in host.signals.values())
                 + sorted({b[3] for b in blocks.get(host_id, [])}),
-                "privileged_accounts": sorted(u for u in resets if _is_privileged(u)),
                 "actions": actions})
 
     for a in attacks:
