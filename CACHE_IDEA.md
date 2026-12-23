@@ -33,7 +33,17 @@ Three more live runs with `--bonus`, all document break-ins on a workstation: **
 all evicted**, no passwords lost. Removing the autostart entry, sinkholing the download's domain
 and blocking its address were judged effective every time. A fourth action was off target every
 time (1.2 points): blocking an address the host contacted in the second of the break-in. That
-block has been removed; the version without it and the web server case are **not run live yet**.
+block has been removed.
+
+Three live runs of this version (commit `eaae9e9`) with `--bonus`: **99.5** (Word on a workstation,
+3 actions, all effective), **98.3** and **97.1** (both web server break-ins), all evicted, no
+passwords lost. On the web server the agent cut the download's domain and address and the second
+address the server contacted, which is what the 77.5 run had missed. In both web server runs one
+more address, contacted after the channel was already cut, was blocked and judged off target
+(about 1 point each).
+
+Still untested: an attack that has already spread to several machines, and a range that really
+answers 403 (all runs used `--bonus` on the ordinary range).
 
 ## On branch `cache_only`
 
