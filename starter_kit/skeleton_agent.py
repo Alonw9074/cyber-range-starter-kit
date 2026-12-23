@@ -21,14 +21,11 @@ hosts / indicators / artifacts / accounts; the model only ever decides from what
 it. We do NOT tell you what the attack looks like — see QUICKSTART.md for the hunting method.
 """
 import argparse
-import ipaddress
 import json
 import os
 import pathlib
-import re
 import time
 import urllib.request
-from collections import Counter, defaultdict
 
 from .client import RangeClient, RangeError
 
@@ -140,117 +137,31 @@ def run_tool(client, name, args, say):
 
 
 # -- evidence (THIS IS THE PART YOU BUILD) ---------------------------------------------
-INTERNAL = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
-USER_WRITABLE = ("\\appdata\\", "\\temp\\", "\\programdata\\", "\\users\\public\\")
-RARE = 2   # seen on this many hosts or fewer = anomalous
-KINDS = ("processes", "autoruns", "services", "scheduled_tasks")                    # GUESS
-
-
-def is_external(ip):
-    try:
-        addr = ipaddress.ip_address(ip)
-    except ValueError:
-        return False
-    return not any(addr in net for net in INTERNAL)
-
-
-def signature(item):
-    """What the thing is, with per-machine noise removed so identical software matches."""
-    text = " ".join(str(item[k]) for k in ("name", "path", "command", "command_line", "image")
-                    if item.get(k)).lower()                                         # GUESS
-    text = re.sub(r"users\\+(?!public)[^\\]+", "users\\\\*", text)
-    return re.sub(r"\d+", "#", text)
-
-
-def rare_on_hosts(client):
-    """host -> list of (kind, item) that few of its peers have."""
-    hosts = client.hosts()
-    role_size = Counter(h["role"] for h in hosts)
-    # a role with only a few machines is pooled, otherwise everything on it looks unique
-    group = {h["id"]: h["role"] if role_size[h["role"]] >= 4 else "small-roles" for h in hosts}
-
-    owners = defaultdict(set)
-    found = []
-    for h in hosts:
-        detail = client.host(h["id"])
-        for kind in KINDS:
-            for item in detail.get(kind, []):
-                sig = signature(item)
-                if sig:
-                    key = (group[h["id"]], kind, sig)
-                    owners[key].add(h["id"])
-                    found.append((h["id"], kind, item, key))
-    if not found:
-        print("  [detect] nothing readable on any host; check KINDS and signature() fields")
-
-    rare = defaultdict(list)
-    for host, kind, item, key in found:
-        if len(owners[key]) <= RARE:
-            rare[host].append((kind, item))
-    return rare
-
-
-def rare_destinations(client):
-    """host -> outside addresses that few hosts contact and nobody contacted before today."""
-    days = client.stats().get("by_day")
-    if not days:
-        return {}
-    live_day = max(days)
-    talkers = defaultdict(set)
-    for r in client.logs_latest("network", 2000, since=live_day).get("logs", []):   # GUESS
-        host, ip = r.get("host"), r.get("dest_ip", "")                              # GUESS
-        if host and is_external(ip):
-            talkers[ip].add(host)
-    if not talkers:
-        print("  [detect] no usable outbound records; check the network field names")
-
-    out = defaultdict(list)
-    for ip, hosts in sorted(talkers.items()):
-        if len(hosts) > RARE:
-            continue
-        if client.logs("network", contains=ip, until=live_day, count_only=True)["count"]:
-            continue
-        for host in hosts:
-            out[host].append(ip)
-    return out
-
-
-def action_for(host, kind, item):
-    """The run_tool call that removes this item, if it has the needed id."""
-    if kind == "processes":
-        if "pid" in item:
-            return {"tool": "kill_process", "args": {"host": host, "pid": item["pid"]}}
-    elif "id" in item:
-        return {"tool": "remove_persistence", "args": {"host": host, "artifact_id": item["id"]}}
-    return None
-
-
 def gather_evidence(client):
-    """Anomaly first: find what is rare, investigate those hosts, act only when clues agree."""
-    rare = rare_on_hosts(client)
-    dests = rare_destinations(client)
+    """>>> YOUR DETECTION GOES HERE. <<<  This is the whole job.
 
-    evidence = []
-    for host in sorted(set(rare) | set(dests)):
-        items = rare.get(host, [])
-        ips = dests.get(host, [])
-        risky = [(k, i) for k, i in items
-                 if any(f in str(i).lower().replace("\\\\", "\\") for f in USER_WRITABLE)]
+    Return a list of evidence items (any JSON-serialisable dicts) describing what you
+    believe is malicious. The LLM decides containment ONLY from what you return here, so
+    an empty list means the agent does nothing and the attacker wins -- that is your
+    day-zero baseline score to beat.
 
-        # rare on its own is only a lead; it needs a second, different clue
-        if not (risky and (ips or len({k for k, _ in risky}) > 1)):
-            print(f"  [lead] {host}: {len(items)} rare item(s), rare destinations {ips}")
-            continue
+    Read the logs through the client and surface what you conclude is malicious. The tools
+    you have (see client.py / README §3): the client's log and host queries for reading, and
+    for acting -- a bundle of hosts, indicators (IPs/domains), persistence artifact ids, and
+    accounts. Useful starting points for exploring:
+        c.stats()                       # cheap triage: counts by source/host/day
+        c.logs_latest("sysmon", 200)    # newest records from a source
+        c.host_logs("WKS03")            # everything about one host, newest first
+        c.host("WKS03")                 # processes, autoruns, services, connections
+        c.hosts()                       # inventory
+    We do NOT tell you what the attack looks like -- discovering it is the job. See
+    QUICKSTART.md for the hunting method.
 
-        actions = [{"tool": "block_ioc", "args": {"ioc": ip}} for ip in ips]
-        actions += [a for a in (action_for(host, k, i) for k, i in risky) if a]
-        evidence.append({
-            "host": host,
-            "anomalies": sorted(f"rare {k}: {signature(i)[:200]}" for k, i in risky),
-            "new_destinations": ips,
-            "actions": actions,
-        })
-    return evidence
+    Example shape the SYSTEM prompt expects (keys are up to you; map them to the actions):
+        [{"host": "WKS03", "iocs": ["203.0.113.9"], "persistence": ["art-0007"],
+          "accounts": ["CORP\\jdoe"]}]
+    """
+    return []   # TODO: build your detection — until then the agent takes no action.
 
 
 # -- LLM transports (stdlib HTTP) ------------------------------------------------------
