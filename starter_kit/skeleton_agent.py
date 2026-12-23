@@ -417,7 +417,7 @@ def _norm(name):
 class Host:
     def __init__(self):
         self.signals = {}               # kind -> (weight, reason)
-        self.entries = {}               # normalised autostart name -> newest write time
+        self.entries = {}               # (inventory list, autostart name) -> newest write time
         self.pids = {}                  # pid -> start time
         self.users = set()              # accounts the malicious code ran as
         self.stolen = {}                # accounts used to get in from another host -> time
@@ -455,7 +455,8 @@ def _suspect_hosts(client, st):
         spread = len(written[_norm(name)])
         note = f", on only {spread} host(s)" if spread <= FEW_HOSTS else ""
         host.add(kind, 2, f"autostart {kind} by a user: {name}{note}")
-        host.entries[_norm(name)] = max(host.entries.get(_norm(name), 0), _seconds(r))
+        key = ("scheduled_tasks" if r.get("task_name") else "autoruns", _norm(name))
+        host.entries[key] = max(host.entries.get(key, 0), _seconds(r))
         host.users.add(r.get("user") or r.get("subject_user"))
 
     # Programs those Run keys point at. Follows the implant wherever it is installed.
@@ -773,12 +774,16 @@ def _ransomware_warnings(st):
 
 
 def _artifacts(client, host_id, entries):
-    """Artifact ids on this host whose name matches an entry the attacker wrote."""
+    """Artifact ids on this host that match an entry the attacker wrote, by name AND type.
+
+    The attacker reuses the name of a harmless entry: a Run key it wrote can share its name with
+    a legitimate scheduled task, which must stay.
+    """
     details = client.host(host_id)
-    return [(item["artifact_id"], entries[_norm(item.get("name"))])
-            for kind in ("autoruns", "scheduled_tasks", "services")
+    return [(item["artifact_id"], entries[(kind, _norm(item.get("name")))])
+            for kind in ("autoruns", "scheduled_tasks")
             for item in details.get(kind, [])
-            if item.get("artifact_id") and _norm(item.get("name")) in entries]
+            if item.get("artifact_id") and (kind, _norm(item.get("name"))) in entries]
 
 
 def _pending(actions, seen):
