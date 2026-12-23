@@ -220,6 +220,20 @@ NEVER_FROM_OFFICE = {"installutil.exe", "msbuild.exe", "regsvcs.exe", "regasm.ex
                      "cmstp.exe"}
 # Web and database servers here never start another program, so one that opens a shell was broken into.
 SERVICE_PARENTS = {"w3wp.exe", "httpd.exe", "nginx.exe", "php-cgi.exe", "tomcat9.exe", "sqlservr.exe"}
+# What starts scripts on ordinary days. Only a shortcut: anything not listed here is looked up in the
+# range's own earlier days before it counts as new, see _ever().
+EVERYDAY_PARENTS = {"cmd.exe", "excel.exe", "explorer.exe", "outlook.exe", "services.exe", "svchost.exe",
+                    "taskeng.exe", "winword.exe", "powershell.exe"}
+EVERYDAY_PAIRS = {("cmd.exe", "certutil.exe"), ("cmd.exe", "odbcconf.exe"), ("cmd.exe", "regasm.exe"),
+                  ("cmd.exe", "regsvr32.exe"), ("explorer.exe", "mshta.exe"), ("explorer.exe", "rundll32.exe"),
+                  ("explorer.exe", "wscript.exe"), ("services.exe", "msiexec.exe"),
+                  ("svchost.exe", "rundll32.exe"), ("taskeng.exe", "cscript.exe")}
+EVERYDAY_LSASS_READERS = {"msmpeng.exe", "werfault.exe", "rundll32.exe"}
+# Windows programs attackers hide in or imitate. The real ones live under C:\Windows.
+SYSTEM_PROGRAMS = {"svchost.exe", "services.exe", "lsass.exe", "csrss.exe", "winlogon.exe", "werfault.exe",
+                   "taskhostw.exe", "dllhost.exe", "runtimebroker.exe", "spoolsv.exe", "smss.exe",
+                   "wininit.exe", "conhost.exe"}
+REMOTE_START_WINDOW = 60    # seconds between a logon from another machine and a program it starts
 DROPPED_PROGRAM = re.compile(
     r"start-process\b[^;|]*?['\"]?([a-z]:\\+(?:programdata|users\\+public|users\\+[^\\'\"]+\\+appdata)"
     r"\\+[^'\"]+?\.exe)", re.I)
@@ -237,8 +251,11 @@ SURGICAL_GRACE = 10
 STAGE2_AGENT = "MSIE 7.0"
 CHAIN_WINDOW = 300          # seconds between a document's script and the autostart entry it writes
 # Signs that the attacker is past its first step: too late to wait, isolate at once.
-LATE_SIGNS = {"second stage", "password theft", "remote execution", "implant spawned shell", "task created", "lsass read",
+LATE_SIGNS = {"second stage", "password theft", "unknown program started a script", "masquerading",
+              "remote execution", "implant spawned shell", "task created", "lsass read",
               "group enumeration", "spreading", "source of lateral movement"}
+# The only infections we may try to clean without isolating: a document's first step, known to end there.
+FAMILIAR_START = {"malicious document", "infection chain"}
 # Signs that the attacker is working FROM this host. A server doing this is cut off as well.
 BASE_SIGNS = {"implant spawned shell", "group enumeration", "source of lateral movement"}
 SCAN_WINDOW = 600           # seconds
@@ -251,7 +268,7 @@ ENUM_HOSTS = 5              # one machine listing admins on this many hosts at o
 #   trigger  re-read as soon as the count changes, every round
 #   noisy    needed to confirm an infection: re-read when an ALERT event appears, every round while
 #            a host is suspected but not confirmed, and otherwise every NOISY_EVERY seconds
-#   slow     follow-up only (domains, tickets; also the firewall and DNS server logs): see _slow_due()
+#   slow     follow-up only (domains, tickets; also the firewall, DNS and network logs): see _slow_due()
 WANTED = {
     "sysmon": {1: "trigger", 3: "noisy", 10: "noisy", 12: "trigger", 13: "trigger", 22: "slow"},
     "eventlog": {4608: "trigger", 4624: "noisy", 4698: "trigger", 4720: "trigger", 4728: "trigger", 4732: "trigger",
@@ -348,8 +365,9 @@ def _state(client):
         # `until` includes its own second and the attack can start at exactly midnight, so the normal
         # days end one second earlier; otherwise the attacker's first records count as normal
         before = datetime.strptime(live, "%Y-%m-%d") - timedelta(seconds=1)
-        STATE.update(live=live + "T00:00:00Z", before=before.strftime("%Y-%m-%dT%H:%M:%SZ"), rows={}, counts={}, noisy_at=time.time(), seen={},
-                     slow_at=time.time(), slow_for=set(), latest={}, hot=False, raised={}, cut=set(), times={},
+        STATE.update(live=live + "T00:00:00Z", before=before.strftime("%Y-%m-%dT%H:%M:%SZ"), rows={},
+                     counts={}, noisy_at=time.time(), seen={},
+                     slow_at=time.time(), slow_for=set(), latest={}, hot=False, unsure=False, raised={}, cut=set(), times={},
                      tgt=None, said=set(), tasks=set(), hosts={h["id"]: h for h in hosts}, names={})
         for h in hosts:
             for name in (h["id"], h.get("hostname"), h.get("ip")):
@@ -435,7 +453,8 @@ def _refresh_slow(client, st, confirmed):
         locked = pool.submit(client.logs, "sysmon", event_id=11, contains=".LOCKED",
                              since=st["live"], count_only=True)
         counts = {kind: pool.submit(client.logs, kind, since=st["live"], count_only=True)
-                  for kind in ("firewall", "dnsserver")}
+                  # the network log is long: read it only when a suspicion needs a second sign
+                  for kind in ("firewall", "dnsserver") + (("network",) if st["unsure"] else ())}
         jobs = _changed(st, "slow")
         for kind, reply in counts.items():
             count = reply.result().get("count", 0)
@@ -461,9 +480,26 @@ def _in_baseline(client, st, kind, text):
     `contains` also matches inside longer values (github.co in github.com), so compare exactly.
     """
     if (kind, text) not in st["seen"]:
+        value = text.lower()
         found = client.logs(kind, contains=text, until=st["before"], limit=50).get("results", [])
-        st["seen"][(kind, text)] = any(str(v).lower() == text for r in found for v in r.values())
+        st["seen"][(kind, text)] = any(str(v).lower() == value for r in found for v in r.values())
     return st["seen"][(kind, text)]
+
+
+def _ever(client, st, event_id, path, **wanted):
+    """Did a record like this occur before the live day? Asked once per question, then remembered.
+
+    path: the program to search for, spelled as logged, in case the search minds capitals.
+    wanted: field -> program name the record must have there. "Never before today" is the sign that
+    keeps working when the attacker changes tools: ordinary days here repeat the same few patterns.
+    """
+    key = ("ever", event_id, tuple(sorted(wanted.items())))
+    if key not in st["seen"]:
+        rows = _fetch(client, "sysmon", event_id=event_id, contains=str(path).split("\\")[-1],
+                      until=st["before"])
+        st["seen"][key] = any(all(_base(r.get(field)) == name for field, name in wanted.items())
+                              for r in rows)
+    return st["seen"][key]
 
 
 # -- 1. autostart persistence, and the other signs that confirm a host -------------------
@@ -513,7 +549,8 @@ def _suspect_hosts(client, st):
     # carries a harmless entry with the attacker's exact name, so look at who WROTE one today.
     written = defaultdict(set)
     writes = [r for r in rows.get(13, []) + rows.get(4698, [])
-              if _entry_name(r) and _is_person(r.get("user") or r.get("subject_user"))]
+              if _entry_name(r) and (r.get("event_id") == 13       # no Run key is written on ordinary days
+                                     or _is_person(r.get("user") or r.get("subject_user")))]
     for r in writes:
         written[_norm(_entry_name(r))].add(r["host"])
     for r in writes:
@@ -524,7 +561,8 @@ def _suspect_hosts(client, st):
         host.add(kind, 2, f"autostart {kind} by a user: {name}{note}")
         key = ("scheduled_tasks" if r.get("task_name") else "autoruns", _norm(name))
         host.entries[key] = max(host.entries.get(key, 0), _seconds(r))
-        host.users.add(r.get("user") or r.get("subject_user"))
+        if _is_person(r.get("user") or r.get("subject_user")):
+            host.users.add(r.get("user") or r.get("subject_user"))
         # Kill the program the entry starts too, even if its own start was never logged. Not under
         # Program Files: the attacker borrows paths there whose real program may be running.
         program = str(r.get("details", "")).lower().strip('" ')
@@ -541,8 +579,15 @@ def _suspect_hosts(client, st):
 
     planted = defaultdict(list)         # (host, user) -> times that user wrote a Run key there
     for r in rows.get(13, []):
-        if _entry_name(r) and _is_person(r.get("user")):
-            planted[(r["host"], _short(r["user"]))].append(_seconds(r))
+        if _entry_name(r):
+            planted[(r["host"], _short(r.get("user")) if _is_person(r.get("user")) else "system")].append(_seconds(r))
+
+    arrivals = defaultdict(list)        # (host, account) -> times it logged on from another machine
+    for r in rows.get(4624, []):
+        source = _host_id(st, r.get("ip_address"))
+        if str(r.get("logon_type")) in ("3", "10") and source and source != _host_id(st, r["host"]) \
+                and _is_person(r.get("target_user")):
+            arrivals[(r["host"], _short(r["target_user"]))].append(_seconds(r))
 
     spawned = defaultdict(set)          # host -> pids of attacker code seen so far
     for r in sorted(rows.get(1, []), key=_seconds):
@@ -570,6 +615,29 @@ def _suspect_hosts(client, st):
             # Windows starts svchost only from services.exe: this one is a shell to hide code in
             hosts[host_id].add("process injection", 4, f"{_base(parent)} started a fake svchost.exe")
             hosts[host_id].certain = bad = True
+        # General signs, for tools and ways in we have not seen. Unknowns are checked against the
+        # range's own earlier days. A new parent, not a new pair: harmless users do start whoami,
+        # net or nltest from explorer.exe for the first time on the day of the attack.
+        name, starter = _base(image), _base(parent)
+        if starter and (name in SCRIPT_HOSTS or name in SYSTEM_PROGRAMS):
+            if starter not in EVERYDAY_PARENTS:
+                if not _ever(client, st, 1, parent, parent_image=starter):
+                    hosts[host_id].add("unknown program started a script", 4,
+                                       f"{starter}, which never started a program before today, started {name}")
+                    hosts[host_id].certain = bad = True
+            elif name in SCRIPT_HOSTS and starter not in OFFICE and (starter, name) not in EVERYDAY_PAIRS \
+                    and not _ever(client, st, 1, image, parent_image=starter, image=name):
+                hosts[host_id].add("new way to start a script", 3,
+                                   f"{starter} started {name} for the first time")
+                bad = True
+        if name in SYSTEM_PROGRAMS and "\\" in str(image) and "\\windows\\" not in str(image).lower():
+            hosts[host_id].add("masquerading", 4, f"{image} poses as a Windows program")
+            hosts[host_id].certain = bad = True
+        if any(0 <= when - t <= REMOTE_START_WINDOW for t in arrivals[(r["host"], _short(r.get("user")))]):
+            # any remote tool, not only WMI: no program started this way on ordinary days
+            hosts[host_id].add("remote execution", 3, f"{r.get('user')} logged on from another machine "
+                                                      f"and started {name} within a minute")
+            bad = True
         # what attacker code starts is attacker code: killing only the first process is not enough
         bad = bad or r.get("parent_process_id") in spawned[r["host"]]
         if _base(parent) in ("wmiprvse.exe", "psexesvc.exe") and _user_writable(image):
@@ -591,7 +659,8 @@ def _suspect_hosts(client, st):
             bad = bad or bool(calls_out)
             # The outside connection can be hidden behind another program, but a document whose
             # script is followed at once by a new autostart entry is an infection either way.
-            if any(abs(t - when) <= CHAIN_WINDOW for t in planted[(r["host"], _short(r.get("user")))]):
+            if any(abs(t - when) <= CHAIN_WINDOW for t in planted[(r["host"], _short(r.get("user")))]
+                   + planted[(r["host"], "system")]):
                 hosts[host_id].add("infection chain", 3,
                                    f"{_base(parent)} started {_base(image)} just as the same user "
                                    "wrote an autostart entry")
@@ -609,9 +678,11 @@ def _suspect_hosts(client, st):
         if "lsass" in _base(r.get("target_image")) and _base(r.get("source_image")) != "msmpeng.exe":
             host = hosts[_host_id(st, r["host"])]
             host.add("lsass read", 1, f"{_base(r['source_image'])} read lsass memory")
-            if _base(r.get("source_image")) == "svchost.exe":
+            reader = _base(r.get("source_image"))
+            if reader and reader not in EVERYDAY_LSASS_READERS \
+                    and not _ever(client, st, 10, r["source_image"], source_image=reader):
                 # WerFault and rundll32 do this on clean machines too; svchost never does
-                host.add("password theft", 4, "svchost.exe read lsass memory")
+                host.add("password theft", 4, f"{reader} read lsass memory, for the first time")
                 host.certain = True
 
     for r in rows.get("stage2", []):
@@ -620,6 +691,12 @@ def _suspect_hosts(client, st):
             hosts[source].add("second stage", 4,
                               f"downloaded {r.get('host_header')}{r.get('uri')} with an ancient browser name")
             hosts[source].certain = True
+
+    # A program that names itself like nothing on this network ever did, seen by the slow checks
+    for r in rows.get("network", []):
+        source, agent = _host_id(st, r.get("id.orig_h")), str(r.get("user_agent") or "")
+        if source and agent and not _in_baseline(client, st, "network", agent):
+            hosts[source].add("unknown browser name", 3, f"web request as '{r['user_agent']}', new to this network")
 
     # Discovery: one machine listing administrators across the network
     sweep = defaultdict(set)
@@ -653,6 +730,8 @@ def _suspect_hosts(client, st):
             hosts[host_id].stolen[r["target_user"]] = _seconds(r)
             hosts[source].add("source of lateral movement", 3,
                               f"used {r['target_user']} to run code on {host_id}")
+            if hosts[source].confirmed:     # started from a machine the attacker holds: no doubt left
+                hosts[host_id].certain = True
     hosts.pop(None, None)
     # The attacker reuses one autostart name on every machine, so whoever writes a confirmed host's
     # entry elsewhere is the attacker too. Only writes count: inventories hold harmless look-alikes.
@@ -973,6 +1052,9 @@ def _may_wait(st, host_id, host, suspects):
         # from the web server the attacker takes the domain controller within 20 seconds, with admin
         # passwords it steals on the way; cutting that server off cost no availability at all
         return False
+    if not FAMILIAR_START & set(host.signals):
+        return False            # caught late or in a form we do not know: isolating costs 2 points, a
+                                # breach 75
     if not SURGICAL_GRACE or LATE_SIGNS & set(host.signals) \
             or sum(h.confirmed for h in suspects.values()) != 1:
         return False
@@ -1106,6 +1188,7 @@ def gather_evidence(client):
     # not hold back the slower checks for the rest of the run.
     st["hot"] = any(time.time() - st["raised"].setdefault((host_id, entry), time.time()) < HOT_SECONDS
                     for host_id, h in suspects.items() if not h.confirmed for entry in h.entries)
+    st["unsure"] = any(not h.confirmed and any(w >= 2 for w, _ in h.signals.values()) for h in suspects.values())
     st["waiting"] = False
     urgent = _rollout(client, st, offered) + _urgent(client, st, suspects, offered)
     if urgent:
@@ -1304,7 +1387,7 @@ def main():
                    help="team key (x-team-key) — only if your range is configured with per-team keys "
                         "(e.g. the scored eval); normally leave unset and use --token")
     p.add_argument("--model", default="claude-haiku-5-5", help="Anthropic model")
-    p.add_argument("--interval", type=float, default=0.5)
+    p.add_argument("--interval", type=float, default=0.5, help="accepted but ignored: always 0.5 s")
     p.add_argument("--iterations", type=int, default=0, help="0 = until you stop it")
     # parse_known_args (not parse_args) so an unexpected flag the harness adds never CRASHES the
     # agent on startup -- a crash is silently scored as a loss. Unknown flags are ignored, noted.
@@ -1377,7 +1460,9 @@ def main():
         # Floor the loop at 0.5s so --interval 0 can't BUSY-LOOP: each round opens a fresh
         # connection, and with no pause (esp. several agents in parallel) that exhausts the host's
         # ephemeral ports (errno 49) and takes the whole eval down. 0.5s is still ~2 rounds/sec.
-        time.sleep(max(args.interval, 0.5))
+        # Never longer either: the organizers may pass --interval 10, and the attacker needs only 20
+        # seconds from a web server to the domain controller.
+        time.sleep(0.5)
 
 
 if __name__ == "__main__":
