@@ -7,40 +7,30 @@ verdicts are saved in a file, so the next run starts with what the last one lear
 Everything is in `agent.py` (the starter-kit skeleton plus the cache). It is still one file,
 standard library only (`sqlite3`), and parses as Python 3.9.
 
-## On branch `first_try_with_db`: the cache around the team's agent logic
+## On branch `first_try_with_db`: the judgment cache was removed
 
-`agent.py` holds three parts, so it can be submitted on its own:
+The judgment cache is no longer in this branch's `agent.py`. It lives on branch
+`test_db_idea`, which the rest of this document describes, and in this branch's history up to
+commit `b753eec`.
+
+Why: it had nothing to do. In seven graded live runs on this branch the model was asked once
+in total, about one domain. The detection code ends a good run in about 6 seconds, before the
+slower checks that feed the model even start, so no model call was ever saved. The range's
+addresses and names are also new on every reset, so little of a saved verdict carries over.
+
+What `agent.py` holds now:
 
 - The agent logic of branch `capit` (`starter_kit/skeleton_agent.py` there, commit `9c686a2`),
-  unchanged: how it reads the logs, what it detects, its limits on actions, the urgent actions
-  it takes itself with no model call (`act_now`), and its loop, which runs the slower checks
-  and the model beside the detection so that neither delays the next look for an infection.
-- The cache, in front of the model step only (`cached_decision`). `to_items()` turns the
-  evidence that is left for the model into cache items, one per suggested action.
+  unchanged.
+- A small cache of range lookups for the current run only (`RunCache`). It keeps the host
+  list for 3 seconds and one host's details for 1 second, and drops both as soon as the agent
+  acts on what they describe. Nothing is saved between runs. On the saved day with 0.3 s per
+  request it cut the time to the first action from 2.6 s to 1.7 s. In its first live run it
+  answered 8 of 13 such lookups.
 
-| Item | Identity | Verdict kept |
-| --- | --- | --- |
-| `domain` | the domain to sinkhole | between runs |
-| `address` | the outside address to block | between runs |
-| `account` | the account to reset or disable | this run only |
-| `host` | any other action aimed at one host | this run only |
-
-- An item the cache already knows to be malicious runs its suggested action at once, with
-  no model call (`act_on_known`, switch `AUTO_ACT`). This also holds for a verdict saved by
-  an earlier run. Items judged only suspicious, and items where an action failed, still go
-  to the model.
-- Whether an action is repeated is decided by the agent logic (`_pending`). The cache only
-  keeps a record of the actions of the run.
-- The system prompt is the `capit` branch's, with the verdict step added.
-- The model step runs in a background thread, so the cache is used by one thread at a time
-  (a lock) and never by the detection loop.
-- A second, much smaller cache holds range lookups for the current run only (`RunCache`):
-  the host list for 3 seconds and one host's details for 1 second, both dropped as soon as
-  the agent acts on what they describe. Nothing is saved. On the saved day with 0.3 s per
-  request it cut the time to the first action from 2.6 s to 1.7 s, and 2 of 13 requests.
-
-The numbers under "The fake run" below were measured on `test_db_idea` with its demo
-detection and an earlier copy of the example range. They do not describe this branch.
+The replay demo and its report page (`fake_run/run.py`) showed the judgment cache, so they
+were removed here too; `fake_run/world.py` and `fake_run/snapshot.py`, the replayed range,
+stay. The numbers under "The fake run" below were measured on `test_db_idea`.
 
 ## How it works
 
