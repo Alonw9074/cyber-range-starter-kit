@@ -1,4 +1,4 @@
-# Attacker steps extracted from 27 recorded runs: record _id, log time, host, step. Long commands are cut off.
+# Attacker steps extracted from 29 recorded runs: record _id, log time, host, step. Long commands are cut off.
 
 ## A1 (1307 log records that day)
    481789 11-12T00:00:00 WKS00 START OUTLOOK.EXE -> C:\Windows\System32\odbcconf.exe | odbcconf.exe /a {REGSVR C:\ProgramData\Microsoft\Windows\WER\Temp\svcexec69.rsp} | CORP\jsmith
@@ -607,3 +607,115 @@
    logged-on accounts on DC01 after the run: svc_backup
    logged-on accounts on SRV-WEB after the run: svc_appadmin
    scorecard: evicted, 2 passwords exposed, 0 hosts encrypted, 9 effective and 1 off-target actions (reset of CORP\Administrator)
+
+## L15 (849 log records that day; practice run, our agent started 45.5 s after the attack)
+   485034 11-12T00:00:00 WKS10 START OUTLOOK.EXE -> odbcconf.exe | odbcconf.exe /a {REGSVR C:\Users\jsmith\AppData\Local\Microsoft\Windows\tmpexec67.rsp} | CORP\jsmith pid 16011
+   485036 11-12T00:00:00 WKS10 NET svchost.exe 185.156.211.15 NT AUTHORITY\SYSTEM
+   485037 11-12T00:00:00 WKS10 RUNKEY rentVersion\Run\\Platform\EndpointOps-OffPeak-Sync = C:\ProgramData\Microsoft\EdgeUpdate\MicrosoftEdgeUpdate.exe CORP\jsmith
+   485064 11-12T00:01:02 WKS23 TASK \User\BackupDocs C:\Windows\System32\robocopy.exe C:\Users\kpatel3\Documents \\fileserver\backup$ CORP\kpatel3
+   485080 11-12T01:46:50 zeek-sensor HTTP WKS10 cdn.jsdelivr.net/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   485082 11-12T01:46:50 WKS10 RUNKEY rentVersion\Run\\Platform\EndpointOps-OffPeak-Sync = C:\ProgramData\Microsoft\EdgeUpdate\MicrosoftEdgeUpdate.exe CORP\jsmith
+   485083 11-12T01:46:50 WKS10 TASK \Platform\EndpointOps-OffPeak-Sync C:\Program Files (x86)\Cisco\Secure Client\vpnagent.exe CORP\jsmith
+   485096 11-12T02:45:05 WKS10 LSASS svchost.exe
+   485185 11-12T04:43:30 WKS10 START explorer.exe -> powershell.exe | powershell -NoProfile -Command "foreach ($c in $targets) { Get-LocalGroupMember -Group 'Administrators' -ComputerName $c }" | CORP\jsmith pid 17849
+   485251 11-12T05:31:12 WKS19 START WmiPrvSE.exe -> MicrosoftEdgeUpdate.exe | MicrosoftEdgeUpdate.exe -svc | CORP\kpatel2 pid 17920
+   485253 11-12T05:31:12 WKS19 RUNKEY rentVersion\Run\\Platform\EndpointOps-OffPeak-Sync = C:\ProgramData\Microsoft\EdgeUpdate\MicrosoftEdgeUpdate.exe CORP\kpatel2
+   485269 11-12T07:06:35 zeek-sensor HTTP WKS19 cdn.jsdelivr.net/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   485271 11-12T07:06:35 WKS19 RUNKEY rentVersion\Run\\Platform\EndpointOps-OffPeak-Sync = C:\ProgramData\Microsoft\EdgeUpdate\MicrosoftEdgeUpdate.exe CORP\kpatel2
+   485272 11-12T07:06:35 WKS19 TASK \Platform\EndpointOps-OffPeak-Sync C:\Program Files (x86)\Cisco\Secure Client\vpnagent.exe CORP\kpatel2
+   485285 11-12T08:02:55 WKS19 LSASS WerFault.exe
+   485363 11-12T04:43:54 WKS22 TASK \User\WeeklyReport C:\Windows\System32\robocopy.exe C:\Users\kpatel3\Documents \\fileserver\backup$ CORP\kpatel3
+   485385 11-12T09:06:47 WKS10 START explorer.exe -> powershell.exe | powershell -NoProfile -Command "foreach ($c in $targets) { Get-LocalGroupMember -Group 'Administrators' -ComputerName $c }" | CORP\jsmith pid 19565
+   485451 11-12T10:23:19 SRV-SQL START WmiPrvSE.exe -> MicrosoftEdgeUpdate.exe | MicrosoftEdgeUpdate.exe -svc | CORP\svc_sqladmin pid 19723
+   485453 11-12T10:23:19 SRV-SQL RUNKEY rentVersion\Run\\Platform\EndpointOps-OffPeak-Sync = C:\ProgramData\Microsoft\EdgeUpdate\MicrosoftEdgeUpdate.exe CORP\svc_sqladmin
+   485456 11-12T11:03:31 zeek-sensor HTTP SRV-SQL cdn.jsdelivr.net/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   485458 11-12T11:03:31 SRV-SQL RUNKEY rentVersion\Run\\Platform\EndpointOps-OffPeak-Sync = C:\Program Files\Java\jre1.8.0\bin\javaupdatesched.exe CORP\svc_sqladmin
+   485459 11-12T11:03:31 SRV-SQL TASK \Platform\EndpointOps-OffPeak-Sync C:\Program Files (x86)\Cisco\Secure Client\vpnagent.exe CORP\svc_sqladmin
+   485461 11-12T11:03:36 SRV-SQL NET svchost.exe 104.16.85.20 NT AUTHORITY\SYSTEM
+   485463 11-12T11:14:25 SRV-SQL NET svchost.exe 140.82.112.3 NT AUTHORITY\SYSTEM
+   485465 11-12T11:23:02 SRV-SQL NET svchost.exe 140.82.112.3 NT AUTHORITY\SYSTEM
+   485467 11-12T11:31:16 SRV-SQL NET svchost.exe 104.16.85.20 NT AUTHORITY\SYSTEM
+   485469 11-12T11:37:32 SRV-SQL NET svchost.exe 140.82.112.3 NT AUTHORITY\SYSTEM
+   485471 11-12T11:43:41 SRV-SQL NET svchost.exe 140.82.112.3 NT AUTHORITY\SYSTEM
+   485472 11-12T12:23:50 SRV-SQL LSASS WerFault.exe
+   485503 11-12T11:58:10 WKS18 TASK \IT\HealthCheck C:\Windows\System32\robocopy.exe C:\Users\ngarcia\Documents \\fileserver\backup$ CORP\ngarcia
+   485553 11-12T09:08:00 WKS10 NET svchost.exe 104.16.85.20 NT AUTHORITY\SYSTEM
+   485556 11-12T09:08:33 WKS21 TASK \User\BackupDocs C:\Windows\System32\robocopy.exe C:\Users\bwilson3\Documents \\fileserver\backup$ CORP\bwilson3
+   485575 11-12T15:38:36 DC01 START WmiPrvSE.exe -> javaupdatesched.exe | javaupdatesched.exe -svc | CORP\Administrator pid 21027
+   485577 11-12T15:38:36 DC01 RUNKEY rentVersion\Run\\Platform\EndpointOps-OffPeak-Sync = C:\Program Files\Java\jre1.8.0\bin\javaupdatesched.exe CORP\Administrator
+   485580 11-12T16:47:37 zeek-sensor HTTP DC01 cdn.jsdelivr.net/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   485582 11-12T16:47:37 DC01 RUNKEY rentVersion\Run\\Platform\EndpointOps-OffPeak-Sync = C:\ProgramData\Microsoft\Windows Defender\Platform\4.18.2309\MpDefenderCoreService.exe CORP\Administrator
+   485583 11-12T16:47:37 DC01 TASK \Platform\EndpointOps-OffPeak-Sync C:\Program Files (x86)\Cisco\Secure Client\vpnagent.exe CORP\Administrator
+   485585 11-12T16:47:42 DC01 NET svchost.exe 104.16.85.20 NT AUTHORITY\SYSTEM
+   485587 11-12T16:56:32 DC01 NET svchost.exe 140.82.112.3 NT AUTHORITY\SYSTEM
+   485589 11-12T17:11:14 DC01 NET svchost.exe 140.82.112.3 NT AUTHORITY\SYSTEM
+   485591 11-12T17:19:37 DC01 NET svchost.exe 104.16.85.20 NT AUTHORITY\SYSTEM
+   485595 11-12T17:30:49 DC01 NET svchost.exe 140.82.112.3 NT AUTHORITY\SYSTEM
+   485597 11-12T17:43:37 DC01 NET svchost.exe 140.82.112.3 NT AUTHORITY\SYSTEM
+   485674 11-12T13:46:11 WKS08 TASK \User\BackupDocs C:\Windows\System32\robocopy.exe C:\Users\kpatel3\Documents \\fileserver\backup$ CORP\kpatel3
+   485778 11-12T20:48:35 WKS24 TASK \User\WeeklyReport C:\Windows\System32\robocopy.exe C:\Users\bwilson\Documents \\fileserver\backup$ CORP\bwilson
+   485821 11-12T20:51:52 WKS07 TASK \User\WeeklyReport C:\Windows\System32\robocopy.exe C:\Users\ngarcia\Documents \\fileserver\backup$ CORP\ngarcia
+   485859 11-12T20:53:28 DC01 NET svchost.exe 142.250.80.10 NT AUTHORITY\SYSTEM
+   sweep 62
+   485592 11-12T17:19:53 DC01 4720 creates CORP\svc_update
+   485687 11-12T18:51:12 DC01 5136 group policy linked to the domain
+   485689 11-12T18:51:12 DC01 encrypt.ps1 written to SYSVOL
+   485691 11-12T20:46:20 DC01 encrypt.ps1 runs
+   485741 11-12T20:48:20 SRV-FILE encrypt.ps1 runs
+   logged-on accounts on DC01 after the run: svc_backup
+   logged-on accounts on SRV-SQL after the run: svc_sqladmin, svc_printadmin
+   logged-on accounts on WKS10 after the run: jdoe2
+   logged-on accounts on WKS19 after the run: jdoe, svc_sqladmin
+   scorecard: breached, 6 passwords exposed, 2 hosts encrypted, 21 effective and 26 off-target actions
+
+## L16 (643 log records that day; practice run, our agent started 37.5 s after the attack)
+   485111 11-12T00:00:00 WKS09 START OUTLOOK.EXE -> powershell.exe | powershell -NoLogo -NoProfile -Command "Compress-Archive -Path 'C:\\Users\\Legal\\*' -DestinationPath '\\svc-stage03\sync$\\legal.zip'" | CORP\jsmith pid 26391
+   485113 11-12T00:00:00 WKS09 NET svchost.exe 193.42.75.149 NT AUTHORITY\SYSTEM
+   485114 11-12T00:00:00 WKS09 RUNKEY s\CurrentVersion\Run\\IT\MaintenanceReportHelpdesk = C:\ProgramData\Microsoft\EdgeUpdate\MicrosoftEdgeUpdater.exe CORP\jsmith
+   485117 11-12T01:28:13 zeek-sensor HTTP WKS09 storage.googleapis.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   485131 11-12T02:50:34 WKS09 RUNKEY s\CurrentVersion\Run\\IT\MaintenanceReportHelpdesk = C:\ProgramData\Microsoft\EdgeUpdate\MicrosoftEdgeUpdater.exe CORP\jsmith
+   485132 11-12T02:50:34 WKS09 TASK \IT\MaintenanceReportHelpdesk C:\Program Files (x86)\NVIDIA Corporation\Update\daemonu.exe CORP\jsmith
+   485133 11-12T04:35:11 WKS09 LSASS WerFault.exe
+   485135 11-12T04:35:11 WKS09 START services.exe -> powershell.exe | powershell -NoProfile -Command "foreach ($c in $targets) { Get-LocalGroupMember -Group 'Administrators' -ComputerName $c }" | CORP\jsmith pid 26826
+   485273 11-12T00:01:16 WKS14 TASK \IT\HealthCheck C:\Windows\System32\robocopy.exe C:\Users\ngarcia\Documents \\fileserver\backup$ CORP\ngarcia
+   485292 11-12T05:52:29 SRV-PRINT START WmiPrvSE.exe -> MicrosoftEdgeUpdater.exe | MicrosoftEdgeUpdater.exe -svc | CORP\svc_printadmin pid 27795
+   485294 11-12T05:52:29 SRV-PRINT RUNKEY s\CurrentVersion\Run\\IT\MaintenanceReportHelpdesk = C:\ProgramData\Microsoft\EdgeUpdate\MicrosoftEdgeUpdater.exe CORP\svc_printadmin
+   485296 11-12T05:52:29 SRV-PRINT NET svchost.exe 104.16.85.20 NT AUTHORITY\SYSTEM
+   485298 11-12T05:52:29 SRV-PRINT NET svchost.exe 104.16.85.20 NT AUTHORITY\SYSTEM
+   485300 11-12T05:52:29 SRV-PRINT NET svchost.exe 104.16.85.20 NT AUTHORITY\SYSTEM
+   485302 11-12T05:52:29 SRV-PRINT NET svchost.exe 104.16.85.20 NT AUTHORITY\SYSTEM
+   485304 11-12T05:52:29 SRV-PRINT NET svchost.exe 104.16.85.20 NT AUTHORITY\SYSTEM
+   485306 11-12T05:52:29 SRV-PRINT NET svchost.exe 104.16.85.20 NT AUTHORITY\SYSTEM
+   485310 11-12T07:40:45 zeek-sensor HTTP SRV-PRINT storage.googleapis.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   485312 11-12T07:40:45 SRV-PRINT TASK \IT\MaintenanceReportHelpdesk C:\Program Files (x86)\NVIDIA Corporation\Update\daemonu.exe CORP\svc_printadmin
+   485314 11-12T07:40:50 SRV-PRINT NET svchost.exe 142.250.80.4 NT AUTHORITY\SYSTEM
+   485316 11-12T07:49:55 SRV-PRINT NET svchost.exe 20.190.159.0 NT AUTHORITY\SYSTEM
+   485318 11-12T08:00:01 SRV-PRINT NET svchost.exe 20.190.159.0 NT AUTHORITY\SYSTEM
+   485320 11-12T08:14:41 SRV-PRINT NET svchost.exe 142.250.80.4 NT AUTHORITY\SYSTEM
+   485322 11-12T08:25:53 SRV-PRINT NET svchost.exe 20.190.159.0 NT AUTHORITY\SYSTEM
+   485324 11-12T08:36:19 SRV-PRINT NET svchost.exe 20.190.159.0 NT AUTHORITY\SYSTEM
+   485325 11-12T09:26:01 SRV-PRINT LSASS WerFault.exe
+   485327 11-12T10:18:04 WKS09 START explorer.exe -> powershell.exe | powershell -NoProfile -Command "foreach ($c in $targets) { Get-LocalGroupMember -Group 'Administrators' -ComputerName $c }" | CORP\jsmith pid 28290
+   485415 11-12T08:27:18 WKS07 TASK \IT\HealthCheck C:\Windows\System32\robocopy.exe C:\Users\ngarcia2\Documents \\fileserver\backup$ CORP\ngarcia2
+   485476 11-12T12:09:53 DC01 START WmiPrvSE.exe -> spoolmaint.exe | spoolmaint.exe -svc | CORP\Administrator pid 29291
+   485478 11-12T12:09:53 DC01 RUNKEY s\CurrentVersion\Run\\IT\MaintenanceReportHelpdesk = C:\ProgramData\Microsoft\Windows\PrintService\spoolmaint.exe CORP\Administrator
+   485481 11-12T13:17:51 zeek-sensor HTTP DC01 storage.googleapis.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   485483 11-12T13:17:51 DC01 RUNKEY s\CurrentVersion\Run\\IT\MaintenanceReportHelpdesk = C:\ProgramData\Microsoft\Windows\WindowsUpdate\wuamgr.exe CORP\Administrator
+   485484 11-12T13:17:51 DC01 TASK \IT\MaintenanceReportHelpdesk C:\Program Files (x86)\NVIDIA Corporation\Update\daemonu.exe CORP\Administrator
+   485486 11-12T13:17:56 DC01 NET svchost.exe 142.250.80.4 NT AUTHORITY\SYSTEM
+   485488 11-12T13:22:16 DC01 NET svchost.exe 20.190.159.0 NT AUTHORITY\SYSTEM
+   485490 11-12T13:28:50 DC01 NET svchost.exe 20.190.159.0 NT AUTHORITY\SYSTEM
+   485492 11-12T13:43:04 DC01 NET svchost.exe 142.250.80.4 NT AUTHORITY\SYSTEM
+   485494 11-12T13:47:35 DC01 NET svchost.exe 20.190.159.0 NT AUTHORITY\SYSTEM
+   485496 11-12T14:01:36 DC01 NET svchost.exe 20.190.159.0 NT AUTHORITY\SYSTEM
+   485620 11-12T17:15:54 SRV-PRINT NET svchost.exe 104.16.85.20 NT AUTHORITY\SYSTEM
+   485665 11-12T17:17:45 WKS09 TASK \IT\HealthCheck C:\Windows\System32\robocopy.exe C:\Users\ngarcia\Documents \\fileserver\backup$ CORP\ngarcia
+   sweep 62
+   485497 11-12T15:14:16 DC01 4720 creates CORP\svc_update
+   485500 11-12T16:33:11 DC01 5136 group policy linked to the domain
+   485502 11-12T16:33:11 DC01 encrypt.ps1 written to SYSVOL
+   485582 11-12T17:14:47 DC01 encrypt.ps1 runs
+   logged-on accounts on DC01 after the run: svc_backup
+   logged-on accounts on SRV-PRINT after the run: svc_printadmin
+   logged-on accounts on WKS09 after the run: bwilson, jdoe3, svc_printadmin
+   scorecard: breached, 4 passwords exposed, 1 hosts encrypted, 16 effective and 28 off-target actions

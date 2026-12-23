@@ -1,11 +1,11 @@
 # 🦹 What the attacker can do
 
-> A capability summary from **27 recorded attacks** on the range. It covers only what we saw in the logs.
+> A capability summary from **29 recorded attacks** on the range. It covers only what we saw in the logs.
 > For the step-by-step timeline and the full playbook, see [`undefended-run-1.md`](undefended-run-1.md).
 
 ## In one minute
 
-- It gets in through **a booby-trapped Office document** (16 runs) or **a hacked web server** (11 runs).
+- It gets in through **a booby-trapped Office document** (18 runs) or **a hacked web server** (11 runs).
 - It can go from break-in to **owning the domain controller in about 20 seconds** of real time.
 - It can **encrypt all 31 machines** in about two minutes if nobody stops it.
 - It hides behind trusted Windows programs, real cloud services and changing program names.
@@ -26,7 +26,7 @@ flowchart LR
 ## Sources
 
 `U1` to `U4` are the 2026-12-23 runs we started without an agent; `A1` to `A8` are earlier recordings.
-`L1` to `L14` are live runs of our agent on 2026-12-23, and `O1` is a run by another agent that day. A reference
+`L1` to `L16` are live runs of our agent on 2026-12-23, and `O1` is a run by another agent that day. A reference
 like `U3 482206` means run and log record `_id`. U1 records are in
 [`undefended-run-1-evidence.jsonl`](undefended-run-1-evidence.jsonl), a few with long fields left out. The
 others are in [`attack-facts.txt`](attack-facts.txt). Times are log time (UTC) unless marked "real".
@@ -131,11 +131,17 @@ Every run but L4 ended before any password was stolen:
 | L12 | Two more workstations and SRV-FILE, 43.9 s in | 8 | Evicted | 64.6 |
 | L13 | WKS00, SRV-WEB and DC01, 53.2 s in | 6 | **Breached**, 5 hosts encrypted | 25.1 |
 | L14 | SRV-WEB and DC01, 25.6 s in | 2 | **Evicted**, nothing encrypted | 81.3 |
+| L15 | WKS19, SRV-SQL and DC01, 45.5 s in | 6 | **Breached**, 2 hosts encrypted | 30.6 |
+| L16 | SRV-PRINT and DC01, 37.5 s in | 4 | **Breached**, 1 host encrypted | 36.7 |
 
 - **Once DC01 is taken, only seconds are left.** In L13 the policy that spreads the ransomware was linked
   (`L13 485615`) within seconds of our agent's start. It cleaned all four machines, but the script still ran (`L13 485704`).
 - **Losing DC01 is not always the end.** In L14 the attacker had run its program there (`L14 485369`) and made its own
   administrator account (`L14 485398`), but had not yet linked a group policy. Cleaning DC01 and isolating SRV-WEB ended it.
+- **The linked group policy is the point of no return.** L13, L15 and L16 were lost after it appeared (`L15 485687`,
+  `L16 485500`), although every infected machine had been cleaned. In L14 it never appeared, and we won.
+- **Isolating the remaining machines at once limits the damage.** Servers first saved all but SRV-FILE in L15
+  (`L15 485741`) and everything but DC01 in L16.
 - **Servers are encrypted before workstations:** DC01, then SRV-FILE, SRV-SQL, SRV-PRINT and SRV-MGMT
   (`L13 485757`, `L13 485809`, `L13 485863`, `L13 485928`). SRV-WEB was spared because we had isolated it.
 - **Stolen passwords are the main cost of a late eviction:** 8 points in L11 and the maximum of 25 in L12.
@@ -146,14 +152,14 @@ Our agent had stalled twice for about 5 seconds on lost network name lookups, wh
 
 **Blocking the attacker's address does not help.** In O2, a web server attack defended by another agent, isolating
 SRV-WEB and killing the process were judged effective, but blocking `141.164.66.152` was judged off target. It cost 1.8
-points of precision (score 97.5). We have only the scorecard of that run, so it is not counted in the 27 attacks.
+points of precision (score 97.5). We have only the scorecard of that run, so it is not counted in the 29 attacks.
 
 Speed is what counts. In O1 another agent took the same steps one attacker step later: 3 passwords were already gone,
 and it scored 88.
 
 ## Its weak spots
 
-1. **It repeats itself.** All 23 runs that got as far as the download used the same path and the same ancient browser name,
+1. **It repeats itself.** All 25 runs that got as far as the download used the same path and the same ancient browser name,
    `Mozilla/4.0 (compatible; MSIE 7.0)`. Our normal logs contain neither.
 2. **It reuses one autostart name** on every machine within a run.
 3. **Its first step is loud.** On normal days a web server never starts PowerShell.
