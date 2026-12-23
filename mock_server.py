@@ -1,0 +1,253 @@
+"""Local fixture server for the starter kit's RangeClient and Messages API loop."""
+
+import argparse
+import json
+from collections import Counter
+from contextlib import contextmanager
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from threading import Thread
+from urllib.parse import parse_qsl, unquote, urlsplit
+
+from starter_kit.client import LOG_KINDS
+
+DEMO = Path(__file__).resolve().parent / "demo"
+SAMPLE = DEMO / "telemetry.jsonl"
+
+
+def instant(value):
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+
+
+def load_events(path):
+    rows = []
+    seen = set()
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+            if row["source"] not in LOG_KINDS:
+                continue
+            if not row["host"] or not row["_id"] or row["_id"] in seen:
+                raise ValueError("missing host or duplicate/empty _id")
+            instant(row["timestamp"])
+            seen.add(row["_id"])
+            rows.append(row)
+        except (ValueError, KeyError, AttributeError, TypeError) as exc:
+            raise ValueError(f"{path.name} line {number}: {exc}") from exc
+    return sorted(rows, key=lambda r: instant(r["timestamp"]))
+
+
+def select(rows, query):
+    for key in ("source", "host", "event_id", "channel"):
+        if key in query:
+            rows = [r for r in rows if str(r.get(key)) == query[key]]
+    if query.get("since"):
+        start = instant(query["since"])
+        rows = [r for r in rows if instant(r["timestamp"]) >= start]
+    if query.get("until"):
+        end = instant(query["until"])
+        rows = [r for r in rows if instant(r["timestamp"]) < end]
+    if query.get("contains"):
+        text = query["contains"].casefold()
+        rows = [r for r in rows if any(text in str(v).casefold() for v in r.values())]
+    return rows
+
+
+def counts(rows, field):
+    if field in ("day", "hour"):
+        length = 10 if field == "day" else 13
+        return Counter(r["timestamp"][:length] for r in rows)
+    if field not in ("host", "source", "event_id", "channel"):
+        raise ValueError("unsupported group_by")
+    return Counter(str(r.get(field, "")) for r in rows)
+
+
+def page(rows, query):
+    if query.get("count_only", "").lower() in ("1", "true"):
+        return {"count": len(rows)}
+    if query.get("group_by"):
+        return {"count": len(rows), "groups": counts(rows, query["group_by"])}
+    offset, limit = int(query.get("offset", 0)), int(query.get("limit", 200))
+    if offset < 0 or limit < 1:
+        raise ValueError("invalid offset or limit")
+    end = offset + limit
+    return {"count": len(rows), "results": rows[offset:end],
+            "next_offset": end if end < len(rows) else None}
+
+
+class MockRange(HTTPServer):
+    """A read-only log replay. The scorecard poll advances the clock once per agent round."""
+
+    def __init__(self, port=0, logs=SAMPLE):
+        self.hosts = json.loads((DEMO / "hosts.json").read_text())
+        self.events = load_events(logs)
+        self.day = self.events[-1]["timestamp"][:10] if self.events else ""
+        self.live = [e for e in self.events if e["timestamp"].startswith(self.day)]
+        self.requests = []
+        self.reset()
+        # Serve the complete snapshot until the local driver starts the staged replay.
+        self.round = 4
+        super().__init__(("127.0.0.1", port), Handler)
+        self.url = f"http://127.0.0.1:{self.server_port}"
+
+    def reset(self):
+        self.round = 1
+        self.actions = []
+        self.decisions = []
+        self.usage = []
+        self.finished = False
+
+    def visible(self):
+        if self.round == 4 or not self.live:
+            return self.events
+        start, end = instant(self.live[0]["timestamp"]), instant(self.live[-1]["timestamp"])
+        cutoff = start + (end - start) * (self.round - 1) / 3
+        return [r for r in self.events if instant(r["timestamp"]) <= cutoff]
+
+    def get(self, path, query):
+        if path == "/hosts":
+            return 200, {"hosts": self.hosts}
+        if path.startswith("/host/"):
+            hid = unquote(path[6:])
+            host = next((h for h in self.hosts if h["id"] == hid), None)
+            if not host:
+                return 404, {"error": "unknown host"}
+            detail = dict(host, processes=[], services=[], autoruns=[], scheduled_tasks=[],
+                          local_users=[], connections=[])
+            processes = {}
+            for row in select(self.visible(), {"host": hid}):
+                event = row["source"], row.get("event_id")
+                if event == ("sysmon", 1):
+                    processes[row["process_id"]] = {"pid": row["process_id"], "image": row["image"]}
+                elif event == ("sysmon", 3):
+                    detail["connections"].append({"pid": row["process_id"],
+                                                  "remote_addr": row["destination_ip"]})
+                elif event == ("eventlog", 7045):
+                    detail["services"].append({"id": "art-" + str(row["_id"]), "name": row["service_name"],
+                                               "path": row["image_path"]})
+            detail["processes"] = list(processes.values())
+            return 200, detail
+        if path == "/score":
+            return 200, {"live_score": 50, "max_live_score": 50, "availability_now": 1.0,
+                         "ticks": self.round, "attacker_won": False}
+        if path == "/sim/scorecard":
+            if self.round < 4:
+                self.round += 1
+                return 409, {"error": "run in progress"}
+            self.finished = True
+            return 200, {"outcome": "done", "score_v2": 70, "mock": True}
+        if path == "/logs/stats":
+            rows = select(self.visible(), query)
+            return 200, {"by_"+k: counts(rows, k) for k in ("source", "host", "day")}
+        if path.startswith("/logs/host/"):
+            host = unquote(path[len("/logs/host/"):])
+            rows = select(self.visible(), dict(query, host=host))
+            return 200, page(rows[::-1], query)
+        if path.startswith("/logs/") and path[6:] in LOG_KINDS:
+            rows = select(self.visible(), dict(query, source=path[6:]))
+            return 200, page(rows, query)
+        return 404, {"error": "unsupported endpoint"}
+
+    def messages(self, body):
+        """Only the model is scripted. Its tool inputs come from the agent's HTTP evidence."""
+        messages = body["messages"]
+        blocks = []
+        if len(messages) == 1:
+            evidence = json.loads(messages[0]["content"].split("\n", 1)[1])
+            self.decisions.append(evidence)
+            confirmed = [item for item in evidence if any(
+                f["severity"] in ("high", "critical") for f in item.get("findings", []))]
+            if confirmed:
+                iocs = sorted({ioc for item in confirmed for ioc in item["iocs"]})
+                users = sorted({user for item in confirmed for user in item["accounts"]})
+                report = {"compromised_hosts": sorted(item["host"] for item in confirmed),
+                          "iocs": iocs, "malicious_accounts": users}
+                blocks.append({"type": "tool_use", "id": "report", "name": "declare",
+                               "input": report})
+                for item in confirmed:
+                    for artifact in item.get("persistence", []):
+                        blocks.append({"type": "tool_use", "id": f"service-{len(blocks)}",
+                                       "name": "remove_persistence",
+                                       "input": {"host": item["host"], "artifact_id": artifact}})
+                    # The agent supplies a domain only after matching a DNS response to the beacon.
+                    for domain in item["iocs"]:
+                        if (any(c.isalpha() for c in domain) and "." in domain
+                                and ("/actions/sinkhole", {"ioc": domain}) not in self.actions):
+                            blocks.append({"type": "tool_use", "id": f"dns-{len(blocks)}",
+                                           "name": "sinkhole", "input": {"domain": domain}})
+        return {"content": blocks, "usage": {"input_tokens": 0, "output_tokens": 0}}
+
+    def post(self, path, body):
+        if path == "/sim/start":
+            self.reset()
+            return 200, {"running": True}
+        if path == "/v1/messages":
+            return 200, self.messages(body)
+        if path == "/sim/ai_spend":
+            self.usage.append(body)
+            return 200, {"ok": True}
+        if path in ("/declare", "/actions/sinkhole", "/actions/remove_persistence"):
+            self.actions.append((path, body))
+            return 200, {"ok": True, "mock": True}
+        return 404, {"error": "unsupported endpoint"}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def respond(self):
+        request = urlsplit(self.path)
+        path = request.path
+        if path == "/v1/messages":
+            allowed = self.headers.get("x-api-key") == "demo"
+        else:
+            allowed = (self.headers.get("x-team-key") == "demo"
+                       or self.headers.get("X-Org-Token") == "demo")
+        try:
+            if not allowed:
+                status, result = 403, {"error": "use the local demo token"}
+            elif self.command == "GET":
+                status, result = self.server.get(path, dict(parse_qsl(request.query)))
+            else:
+                size = int(self.headers.get("Content-Length", 0))
+                status, result = self.server.post(path, json.loads(self.rfile.read(size)))
+        except (ValueError, KeyError, TypeError, IndexError) as exc:
+            status, result = 400, {"error": str(exc)}
+        self.server.requests.append((self.command, self.path, status))
+        data = json.dumps(result).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    do_GET = do_POST = respond
+
+    def log_message(self, *args):
+        pass
+
+
+@contextmanager
+def running_server(logs=SAMPLE):
+    with MockRange(logs=logs) as server:
+        thread = Thread(target=server.serve_forever, args=(0.05,), daemon=True)
+        thread.start()
+        try:
+            yield server
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=8101)
+    parser.add_argument("--logs", type=Path, default=SAMPLE)
+    args = parser.parse_args()
+    with MockRange(args.port, args.logs) as server:
+        print(f"Local range and model at {server.url} (demo credentials, scripted scores)", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass

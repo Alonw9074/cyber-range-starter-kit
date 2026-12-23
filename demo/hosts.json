@@ -1,0 +1,34 @@
+[
+  {
+    "id": "WS-14",
+    "hostname": "ws-14.corp.example",
+    "role": "workstation",
+    "ip": "10.42.0.14",
+    "isolated": false,
+    "encrypted": false
+  },
+  {
+    "id": "WS-09",
+    "hostname": "ws-09.corp.example",
+    "role": "workstation",
+    "ip": "10.42.0.9",
+    "isolated": false,
+    "encrypted": false
+  },
+  {
+    "id": "FS-02",
+    "hostname": "fs-02.corp.example",
+    "role": "server",
+    "ip": "10.42.0.22",
+    "isolated": false,
+    "encrypted": false
+  },
+  {
+    "id": "BACKUP-01",
+    "hostname": "backup-01.corp.example",
+    "role": "server",
+    "ip": "10.42.0.24",
+    "isolated": false,
+    "encrypted": false
+  }
+]

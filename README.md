@@ -8,6 +8,68 @@ and run a defender agent; the contest engine, scoring, and attacker live in the 
 - **[starter_kit/CONTEST.md](starter_kit/CONTEST.md)** — rules and how the eval works.
 - **[starter_kit/skeleton_agent.py](starter_kit/skeleton_agent.py)** — the file you build on (fill in `gather_evidence`).
 
+## Run the contest bot locally
+
+[agent.py](agent.py) is the single-file submission. From the repository root, run
+
+```bash
+uv run --no-project python demo_bot.py --html demo-report.html
+```
+
+Open `demo-report.html` and select **Replay 5×**. Click an alert to see the exact event IDs
+and an investigation suggestion. **Mock run** shows the recorded actions, bot output and HTTP
+requests. No keys, paid calls or package installs are needed. Python 3.9+ also works directly.
+
+[demo_bot.py](demo_bot.py) copies just `agent.py`, `starter_kit/__init__.py` and the unmodified
+`starter_kit/client.py` into a temporary directory, then runs the submission with `--api` and
+`--api-key`. [mock_server.py](mock_server.py) listens on loopback and serves the range and the
+Messages API. The model stub chooses tools from the submitted evidence. The agent executes
+them through `RangeClient` and reports usage. The server records actions without rewriting the
+fixture. The scores and token counts are scripted and cannot measure contest performance.
+
+| Round | Evidence available | Expected mock response |
+|---|---|---|
+| 1 | Seven baseline days and the first event of the live day | No model request |
+| 2 | A document application launches an interpreter | Wait for corroboration |
+| 3 | Four periodic connections, a DNS match and a remote logon | Declare the workstation and sinkhole the domain |
+| 4 | A service installation and a burst of file creations | Update the declaration and remove the matched service artifact |
+
+Expect five findings on two hosts. The incident report covers the [evidence and limitations](demo/incident-report.md).
+The mock returns HTTP 409 for the first three scorecard polls and a final card on the fourth.
+Use these commands for a control run, a JSON trace, or the test suite.
+
+```bash
+uv run --no-project python demo_bot.py --skeleton
+uv run --no-project python demo_bot.py --json > /tmp/range-run.json
+uv run --no-project python -m unittest -v
+```
+
+### Range contract and scope
+
+The [synthetic fixture](demo/telemetry.jsonl) uses only `sysmon` (1, 3, 11), `eventlog`
+(4624, 7045) and `network` (DNS). The client defines the supported sources and filters.
+[The earlier repository agent](https://github.com/hackathon-tlv/cyber-range-starter-kit/blob/dd88a4a/starter_kit/team_agent.py)
+shows the `results`, `next_offset`, `_id`, `timestamp` and source-specific field conventions.
+The public kit does not include a complete live schema. CPU and disk counters are outside this
+demo. The file alert relies on Sysmon evidence and cannot prove encryption.
+
+For each round, `gather_evidence` checks `stats()` and `hosts()`, reads up to 200 latest
+incident-day rows per relevant source, and checks `host()` for a matching service before
+giving the model an artifact ID. Busy sources can push earlier events outside this window.
+
+To inspect the final snapshot manually, run `uv run --no-project python mock_server.py` in one
+terminal. From a second terminal at the repo root, run
+
+```bash
+ANTHROPIC_BASE_URL=http://127.0.0.1:8101 ANTHROPIC_API_KEY=demo \
+  uv run --no-project python agent.py --api http://127.0.0.1:8101 --token demo
+```
+
+The single-file bot reads the model settings from exported environment variables. On a real
+range it can take containment actions and use model budget. The commands above target only
+the mock. Keep the demo scaffolding out of the contest upload. A separate written report
+requires observations across real practice seeds under [CONTEST.md §6](starter_kit/CONTEST.md).
+
 ## Run the skeleton
 
 Python 3.10+, standard library only: nothing to install. Your team card and range page give you the
@@ -24,13 +86,9 @@ python -m starter_kit.skeleton_agent --api $RANGE_API --token $TOKEN
 You submit by **uploading one file, `agent.py`**, with the same model URL and key you already use.
 No GitHub account, no fork, no pull request. Your upload is private: only the organizers can read it.
 
-**1. Make `agent.py`.** If you built on `skeleton_agent.py`, copy it and change its client import:
-
-```bash
-cp starter_kit/skeleton_agent.py agent.py
-# in agent.py, change:  from .client import RangeClient, RangeError
-#                  to:  from starter_kit.client import RangeClient, RangeError
-```
+**1. Use the existing [agent.py](agent.py).** It already imports
+`RangeClient` and `RangeError` from `starter_kit.client`. Copying the empty skeleton over it
+would discard the detection code.
 
 **2. Test it the way we run it**, from the folder that holds `starter_kit/`:
 

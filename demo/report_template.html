@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detection report · Cyber Range</title>
+<style>
+  * { box-sizing: border-box }
+  :root { --ink:#13243b; --muted:#54657b; --blue:#244ed7; --line:#dce3ee; --soft:#f4f7fb }
+  body { margin:0; background:var(--soft); color:var(--ink); font:15px/1.5 system-ui,sans-serif }
+  header { background:white; border-bottom:1px solid var(--line) }
+  main, header>div { width:min(1160px,93%); margin:auto }
+  main { padding:26px 0 44px }
+  .row { display:flex; align-items:center; gap:12px }
+  .between { justify-content:space-between; flex-wrap:wrap }
+  .brand { font-size:17px; letter-spacing:-.4px; font-weight:700; padding:13px 0 }
+  .logo { background:var(--blue); border-radius:9px; padding:5px; color:white }
+  .quiet, small { color:var(--muted); font-size:13px; font-weight:450; letter-spacing:0 }
+  .mono, time, pre { font:13px/1.5 ui-monospace,Consolas,monospace }
+  h1,h2,h3,p { margin:0 }
+  h1 { font-size:30px; letter-spacing:-1px; line-height:1.3; margin-bottom:5px }
+  h2 { font-size:17px; letter-spacing:-.4px }
+  h3 { font-size:21px; letter-spacing:-.5px; margin:10px 0 4px }
+  button, select { cursor:pointer; background:white; border:1px solid #d1dae7; border-radius:8px; color:var(--ink); font:600 13px system-ui; padding:9px 13px }
+  button:hover,select:hover { background:#f0f4fa }
+  button:focus-visible, input:focus-visible, select:focus-visible { outline:3px solid #7eb4ff; outline-offset:2px }
+  [hidden] { display:none !important }
+  #play { color:white; background:var(--blue); border:0; width:122px; height:40px; display:flex; align-items:center; justify-content:center; gap:8px }
+  #play:hover { background:#173bb1 }
+  input { accent-color:var(--blue); cursor:pointer; width:clamp(110px,19vw,270px); margin:0 }
+  .card { background:white; border:1px solid var(--line); border-radius:14px; box-shadow:0 2px 4px #203b6010; overflow:hidden; min-width:0 }
+  #activity { margin-top:22px; padding:16px 22px 13px }
+  .group { display:inline-flex; gap:3px; padding:4px; border-radius:9px; background:#eff3f8; max-width:100%; overflow:auto }
+  .group button { font-size:12px; border:0; border-radius:6px; color:var(--muted); background:transparent; padding:6px 12px; white-space:nowrap }
+  .group button:hover { background:#e3eaf5 }
+  .group [aria-pressed=true] { color:var(--blue); background:white; box-shadow:0 1px 4px #0f24402b }
+  #plots { margin-top:14px }
+  .plot { display:grid; grid-template-columns:205px minmax(0,1fr); align-items:center; margin:9px 0; gap:20px }
+  .metric { display:flex; align-items:baseline; justify-content:space-between; gap:6px; font-size:13px; font-weight:550 }
+  .metric b { font-size:19px; font-variant-numeric:tabular-nums; letter-spacing:-.5px }
+  .metric span:before { content:""; display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:8px; background:var(--color) }
+  .plot svg { display:block; width:100%; height:49px; overflow:visible; border-bottom:1px solid var(--line);
+              background:repeating-linear-gradient(to right,#e6edf4 0 1px,transparent 1px 20%) }
+  #axis { margin:0 0 0 225px; display:flex; justify-content:space-between; font-size:11px; color:var(--muted) }
+  #axis span { width:0; display:flex; justify-content:center }
+  #axis span:first-child { justify-content:start }
+  #axis span:last-child { justify-content:end }
+  .columns { display:grid; grid-template-columns:340px minmax(0,1fr); align-items:start; gap:18px; margin-top:18px }
+  .pad { padding:17px 21px }
+  #count { color:#314764; background:#edf1f7; font-size:13px; padding:1px 9px; border-radius:20px }
+  #alerts button { display:block; width:100%; text-align:left; font-size:14px; padding:14px 20px; border:0; border-top:1px solid #e7ecf3; border-radius:0 }
+  #alerts button[aria-pressed=true] { background:#eff5ff; box-shadow:inset 4px 0 var(--blue) }
+  #alerts .row { gap:10px; margin-top:7px }
+  #alerts time { margin-left:auto; font-size:12px }
+  .badge { display:inline-block; border-radius:5px; font-size:11px; font-weight:650; text-transform:uppercase; letter-spacing:.4px; padding:3px 7px }
+  .critical { color:#ae2232; background:#fee6e8 }
+  .high { color:#93450e; background:#ffedd8 }
+  .medium { color:#2354ad; background:#e0ebff }
+  #finding { overflow-wrap:anywhere }
+  #summary { color:#374b63; max-width:82ch }
+  #check { background:#f2f6fc; color:#384d67; font-size:14px; margin-top:14px; border-radius:8px; padding:12px 14px }
+  #check b { color:#264271; margin-right:8px }
+  .logs { border-top:1px solid var(--line); padding:16px 21px 8px }
+  #entries { max-height:365px; overflow:auto; margin-top:10px }
+  details { border-top:1px solid #e8edf4; font-size:13px; padding:9px 0; overflow-wrap:anywhere }
+  summary { cursor:pointer }
+  summary time { color:var(--muted); font-size:12px; margin-right:10px }
+  summary:hover { color:var(--blue) }
+  pre { white-space:pre-wrap; background:var(--soft); padding:12px; margin-bottom:0 }
+  .empty { padding:24px 20px; color:var(--muted); text-align:center }
+  @media(max-width:900px) {
+    .columns { grid-template-columns:1fr }
+    #alerts { display:flex; flex-wrap:wrap }
+    #alerts button { flex:1 1 246px }
+    #controls { width:100% }
+    input { flex:1; min-width:30px }
+    .plot { grid-template-columns:160px minmax(0,1fr) }
+    .metric { flex-direction:column; gap:0 }
+    #axis { margin-left:180px }
+  }
+  @media(max-width:600px) {
+    .brand .quiet, #axis span:not(:first-child):not(:last-child) { display:none }
+    main { padding-top:18px }
+    h1 { font-size:26px }
+    .plot { grid-template-columns:104px minmax(0,1fr); gap:9px }
+    #axis { margin-left:113px }
+    #activity,.pad,.logs { padding:14px }
+    #play { width:104px; padding:6px; font-size:12px }
+    #controls { gap:7px }
+    .mono, time { font-size:12px }
+    #alerts button { padding:11px 14px }
+    .metric b { font-size:17px }
+    .metric { font-size:12px }
+  }
+</style>
+<header>
+  <div class="row between">
+    <div class="row brand">
+      <svg class="logo" width="34" height="34" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M2 12h5l3-9 4 18 3-9h5" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      Cyber Range <span class="quiet">/ &nbsp; Defender bot</span>
+    </div>
+    <button class="row" id="download">
+      <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">
+        <path d="M8 1v9m-4-4 4 4 4-4M2 10v4h12v-4" fill="none" stroke="currentColor" stroke-width="1.6"/>
+      </svg>
+      Export JSON
+    </button>
+  </div>
+</header>
+<main>
+  <div class="row between">
+    <div>
+      <h1>Detection report</h1>
+      <div class="quiet" id="stats"></div>
+    </div>
+    <div id="controls" class="row">
+      <button id="play"></button>
+      <input id="seek" type="range" min="0" aria-label="Replay position">
+      <time id="clock"></time>
+    </div>
+  </div>
+  <section id="activity" class="card">
+    <div class="row between">
+      <h2>Range events &nbsp; <small>Incident day · UTC</small></h2>
+      <div id="hosts" role="group" aria-label="Filter event timeline by host" class="group"></div>
+    </div>
+    <div id="plots"></div>
+    <div class="mono" id="axis"></div>
+  </section>
+  <div class="columns">
+    <section class="card">
+      <h2 class="row between pad">Alerts <span id="count"></span></h2>
+      <div id="alerts"></div>
+    </section>
+    <section class="card">
+      <div id="finding" class="pad" aria-live="polite">
+        <div id="identity" class="row quiet"></div>
+        <h3 id="title"></h3>
+        <p id="summary"></p>
+        <div id="check"><b>Next check</b><span></span></div>
+      </div>
+      <div class="logs">
+        <div class="row between">
+          <div id="tabs" role="group" aria-label="Log view" class="group"></div>
+          <small>Expand a row for JSON</small>
+        </div>
+        <div id="entries"></div>
+      </div>
+    </section>
+  </div>
+  <section class="card pad" style="margin-top:18px">
+    <h2>Mock run</h2>
+    <p class="quiet">Final actions from the local model stub. Scores and token counts are simulated.</p>
+    <div id="actions"></div>
+    <details><summary>Agent output</summary><pre id="stdout"></pre></details>
+    <details><summary>RangeClient and model HTTP requests</summary><pre id="trace"></pre></details>
+  </section>
+</main>
+<script type="application/json" id="report">{{REPORT_DATA}}</script>
+<script>
+  const report = JSON.parse(document.querySelector('#report').textContent);
+  const {events, alerts} = report;
+  const $ = id => document.getElementById(id);
+  function node(tag, text, cls) {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    if (cls) el.className = cls;
+    return el;
+  }
+  function button(text, active, click) {
+    const b = node('button', text);
+    b.setAttribute('aria-pressed', active);
+    b.onclick = click;
+    return b;
+  }
+  const time = e => Date.parse(e.timestamp);
+  const clock = ms => new Date(ms).toISOString().slice(11,19);
+  const begin = events.length ? time(events[0]) : 0;
+  const end = events.length ? time(events.at(-1)) : 0;
+  const duration = end - begin;
+  const hosts = ['All hosts', ...new Set(events.map(e => e.host))];
+  let host = hosts[0];
+  let position = end, selected = alerts.at(-1), showAll = false, timer;
+  $('activity').hidden = !events.length;
+  $('controls').hidden = !events.length;
+  $('seek').max = duration;
+  $('seek').disabled = $('play').disabled = !duration;
+  $('seek').oninput = () => { seek(begin + Number($('seek').value)); pause(); };
+  $('download').onclick = () => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(report,null,2)], {type:'application/json'}));
+    a.download = 'detection-report.json';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+
+  const colors = {sysmon:'#305bdb', eventlog:'#008574', network:'#b45315'};
+  const sources = [...new Set(events.map(e => e.source))].sort();
+  function drawPlots(rows) {
+    $('hosts').replaceChildren(...hosts.map(h => button(h, h === host, () => { host=h; drawPlots(rows); })));
+    $('plots').replaceChildren();
+    for (const source of sources) {
+      const color = colors[source] || '#54657b';
+      const samples = rows.filter(e => e.source === source && (host === hosts[0] || e.host === host));
+      const plot = node('div','','plot');
+      plot.style.setProperty('--color',color);
+      const metric = node('div','','metric');
+      metric.append(node('span',source), node('b',samples.length));
+      const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
+      svg.setAttribute('viewBox','0 0 1000 50');
+      svg.setAttribute('preserveAspectRatio','none');
+      for (const e of samples) {
+        const bar = document.createElementNS(svg.namespaceURI,'rect');
+        const matches = selected && selected.event_refs.includes(e._id);
+        bar.setAttribute('x',duration ? (time(e)-begin)/duration * 992 : 0);
+        bar.setAttribute('width',8);
+        bar.setAttribute('y',matches ? 3 : 18);
+        bar.setAttribute('height',matches ? 46 : 31);
+        bar.setAttribute('rx',3);
+        bar.setAttribute('fill',color);
+        bar.setAttribute('opacity', !selected || matches ? 1 : 0.4);
+        const tip = document.createElementNS(svg.namespaceURI,'title');
+        tip.textContent = clock(time(e))+' · '+e.host+' · '+describe(e);
+        bar.append(tip);
+        svg.append(bar);
+      }
+      plot.append(metric,svg);
+      $('plots').append(plot);
+    }
+  }
+  for (let i=0;i<=5;i++) $('axis').append(node('span', clock(begin+duration*i/5)));
+
+  function badge(a) { return node('span',a.severity,'badge '+a.severity); }
+  function describe(e) {
+    const name = file => (file || '').split(/[\\/]/).pop();
+    if (e.source === 'eventlog' && e.event_id === 4624)
+      return 'Logon · '+e.target_user+' from '+e.ip_address;
+    if (e.source === 'eventlog' && e.event_id === 7045)
+      return 'Service installed · '+e.service_name+' · '+e.subject_user;
+    if (e.source === 'network' && e.log === 'dns') return 'DNS · '+e.query+' → '+e.answers;
+    if (e.source === 'sysmon') {
+      const pid = 'PID '+e.process_id+' · ';
+      if (e.event_id === 1) return pid+name(e.parent_image)+' → '+name(e.image)+' · '+e.user;
+      if (e.event_id === 3) return pid+name(e.image)+' → '+e.destination_ip;
+      if (e.event_id === 11) return pid+'Created '+name(e.target_filename);
+    }
+    return e.event_id == null ? '' : 'Event '+e.event_id;
+  }
+  function logEntry(e) {
+    const entry = node('details','');
+    const heading = node('summary','');
+    heading.append(node('time',clock(time(e))+'  '+e._id),node('b',e.host+' / '+e.source+'  '),describe(e));
+    entry.append(heading,node('pre',JSON.stringify(e,null,2)));
+    return entry;
+  }
+  function render() {
+    const rows = events.filter(e => time(e) <= position);
+    const visible = alerts.filter(a => time(a) <= position).reverse();
+    $('clock').textContent = clock(position)+' UTC';
+    $('seek').value = position - begin;
+    $('seek').setAttribute('aria-valuetext', $('clock').textContent);
+    const date = events.length ? events[0].timestamp.slice(0,10)+'  ·  ' : '';
+    $('stats').textContent = ('Mock range · '+report.agent)+'  ·  '+date+
+      rows.length+' events  ·  '+new Set(rows.map(e=>e.host)).size+' hosts';
+    if (events.length) drawPlots(rows);
+    $('count').textContent = visible.length;
+    $('alerts').replaceChildren(...visible.map(a => {
+      const b = button(a.title, a === selected, () => {
+        pause(); selected = a; showAll = false;
+        host = hosts[0];
+        render();
+      });
+      const info = node('div','','row quiet');
+      info.append(badge(a), a.host, node('time',clock(time(a))));
+      b.append(info);
+      return b;
+    }));
+    if (!visible.length) $('alerts').append(node('p','No alerts in this interval.','empty'));
+    $('finding').hidden = !selected;
+    if (selected) {
+      $('identity').replaceChildren(badge(selected),selected.host,node('time',clock(time(selected))+' UTC'));
+      $('title').textContent = selected.title;
+      $('summary').textContent = selected.summary;
+      $('check').lastElementChild.textContent = selected.check;
+    }
+    const evidence = selected ? rows.filter(e => selected.event_refs.includes(e._id)) : [];
+    $('tabs').replaceChildren();
+    if (selected) $('tabs').append(button('Evidence ('+evidence.length+')', !showAll, () => { showAll=false; render(); }));
+    $('tabs').append(button('All events ('+rows.length+')', showAll || !selected, () => { showAll=true; render(); }));
+    $('entries').replaceChildren(...(showAll || !selected ? rows : evidence).map(logEntry));
+    $('entries').scrollTop = 0;
+  }
+  function seek(ms) {
+    position = Math.min(end, ms);
+    const latest = alerts.filter(a => time(a) <= position).at(-1);
+    selected = latest;
+    render();
+  }
+  function pause() {
+    clearInterval(timer);
+    timer = null;
+    $('play').textContent = '▶  '+(position === end ? 'Replay' : 'Play')+'  5×';
+  }
+  $('play').onclick = () => {
+    if (timer) return pause();
+    if (position === end) { showAll = false; seek(begin); }
+    $('play').textContent = 'Ⅱ  Pause';
+    timer = setInterval(() => {
+      seek(position+1000);
+      if (position === end) pause();
+    },200);
+  };
+  for (const [path, body] of report.actions) $('actions').append(node('pre',path+'  '+JSON.stringify(body)));
+  $('stdout').textContent = report.stdout;
+  $('trace').textContent = report.requests.map(([method,path,status])=>status+'  '+method+' '+path).join('\n');
+  pause();
+  render();
+</script>
+</html>
