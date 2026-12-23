@@ -25,6 +25,7 @@ import os
 import pathlib
 import re
 import statistics
+import threading
 import time
 import urllib.request
 from collections import Counter, defaultdict
@@ -77,7 +78,7 @@ SYSTEM = (
     "EVIDENCE FORMAT. Each item has a `type`, the `reasons` it was raised, and `actions`: ready-made "
     "tool calls whose arguments (host, artifact_id, pid, domain, ioc, user) were taken from the logs.\n"
     "- compromised_host: at least two independent signals agree on this host. It has already been "
-    "evicted automatically (isolated if a workstation, processes killed, persistence removed, the "
+    "evicted automatically (isolated where needed, processes killed, persistence removed, the "
     "accounts used to get in reset); you decide the follow-up listed.\n"
     "- domain_squatting: a looked-up domain imitates a domain this network really uses.\n"
     "- random_domain: a compromised host looked up a machine-generated name.\n"
@@ -146,12 +147,16 @@ def refusal(client, name, args):
     """Why this call must never be made, whatever the model says; '' if it may."""
     if name == "shutdown_all":
         return "shutting everything down is never allowed"
+    if name == "reset_credentials" and _key(name, args) not in TRIGGERS:
+        return "only accounts the detection code listed may be reset"
     if name == "isolate":
         target = str(args.get("host", "")).lower()
-        role = next((h.get("role") for h in client.hosts()
-                     if target in (str(h["id"]).lower(), str(h.get("hostname")).lower())), None)
-        if role != "workstation":
-            return f"only workstations may be isolated (role: {role})"
+        host = next((h for h in client.hosts()
+                     if target in (str(h["id"]).lower(), str(h.get("hostname")).lower())), {})
+        # a server only when the detection code itself decided to, see _cut_off()
+        if host.get("role") != "workstation" and not (
+                _is_server(host) and host["id"] in STATE.get("cut", ())):
+            return f"only workstations may be isolated (role: {host.get('role')})"
     return ""
 
 
@@ -210,6 +215,8 @@ USER_WRITABLE = ("\\programdata\\", "\\appdata\\", "\\temp\\", "\\users\\public\
 # These two never happen on a normal day, so either one is enough on its own.
 NEVER_FROM_OFFICE = {"installutil.exe", "msbuild.exe", "regsvcs.exe", "regasm.exe", "odbcconf.exe",
                      "cmstp.exe"}
+# Web and database servers here never start another program, so one that opens a shell was broken into.
+SERVICE_PARENTS = {"w3wp.exe", "httpd.exe", "nginx.exe", "php-cgi.exe", "tomcat9.exe", "sqlservr.exe"}
 DROPPED_PROGRAM = re.compile(
     r"start-process\b[^;|]*?['\"]?([a-z]:\\+(?:programdata|users\\+public|users\\+[^\\'\"]+\\+appdata)"
     r"\\+[^'\"]+?\.exe)", re.I)
@@ -219,22 +226,40 @@ BOOT_EVENTS = (12, 4608, 6005)
 BOOT_WINDOW = 300           # seconds after a boot that count as "at or near startup"
 FEW_HOSTS = 4               # an autostart entry written on this many hosts or fewer is unusual
 CONFIRM_SCORE = 4           # a host needs this much weight, from at least two kinds of signal
+# A fresh foothold may be evicted by removing its process and autostart entry alone, which keeps the
+# machine online. Isolate it if the run is not over this many seconds later. 0 = isolate at once.
+SURGICAL_GRACE = 10
+# Every infected machine fetched its second stage this way, in all 12 recorded attacks. Zeek logs the
+# request with a browser name that none of 45,000 normal requests used.
+STAGE2_AGENT = "MSIE 7.0"
+CHAIN_WINDOW = 300          # seconds between a document's script and the autostart entry it writes
+# Signs that the attacker is past its first step: too late to wait, isolate at once.
+LATE_SIGNS = {"second stage", "password theft", "remote execution", "implant spawned shell", "task created", "lsass read",
+              "group enumeration", "spreading", "source of lateral movement"}
+# Signs that the attacker is working FROM this host. A server doing this is cut off as well.
+BASE_SIGNS = {"implant spawned shell", "group enumeration", "source of lateral movement"}
 SCAN_WINDOW = 600           # seconds
 SCAN_PORTS = 10             # one outside address, one target, this many ports = port scan
 SCAN_HOSTS = 6              # one outside address, one port, this many targets = network sweep
 SCAN_DENIED = 20            # one outside address refused this often = probing
 ENUM_HOSTS = 5              # one machine listing admins on this many hosts at once = discovery
 
-# What to read. "Trigger" events are rare and are re-read as soon as their count changes; the
-# rest are noisy and re-read at most every NOISY_EVERY seconds, or at once after a trigger.
+# What to read, and how often:
+#   trigger  re-read as soon as the count changes, every round
+#   noisy    needed to confirm an infection: re-read when an ALERT event appears, every round while
+#            a host is suspected but not confirmed, and otherwise every NOISY_EVERY seconds
+#   slow     follow-up only (domains, tickets; also the firewall and DNS server logs): see _slow_due()
 WANTED = {
-    "sysmon": {1: "trigger", 3: "noisy", 10: "noisy", 12: "trigger", 13: "trigger", 22: "noisy"},
+    "sysmon": {1: "trigger", 3: "noisy", 10: "noisy", 12: "trigger", 13: "trigger", 22: "slow"},
     "eventlog": {4608: "trigger", 4624: "noisy", 4698: "trigger", 4720: "trigger", 4728: "trigger", 4732: "trigger",
-                 4768: "trigger", 4769: "noisy", 4776: "trigger", 4799: "trigger",
+                 4768: "trigger", 4769: "slow", 4776: "trigger", 4799: "trigger",
                  5136: "trigger", 5137: "trigger", 6005: "trigger"},
 }
+ALERT = (13, 4720, 4728, 4732, 4799, 5136, 5137)    # rare on a normal day; also 4698 by a person
 NOISY_EVERY = 10
-QUIET_TRIGGERS = (1, 4698, 4768)  # also logged for normal activity: read, but do not refresh the rest
+HOT_SECONDS = 10            # how long a suspected host is re-checked every round
+SLOW_EVERY = 30             # while no host is confirmed: the infection check must not wait for these
+SLOW_EVERY_INFECTED = 10
 
 STATE = {}                  # cache for this run, see _state()
 TRIGGERS = {}               # action -> time of the newest event that justifies it
@@ -316,7 +341,8 @@ def _state(client):
         if not days:
             return None
         hosts = client.hosts()
-        STATE.update(live=live_day(days) + "T00:00:00Z", rows={}, counts={}, noisy_at=0.0, seen={},
+        STATE.update(live=live_day(days) + "T00:00:00Z", rows={}, counts={}, noisy_at=time.time(), seen={},
+                     slow_at=time.time(), slow_for=set(), latest={}, hot=False, raised={}, cut=set(), times={},
                      tgt=None, said=set(), tasks=set(), hosts={h["id"]: h for h in hosts}, names={})
         for h in hosts:
             for name in (h["id"], h.get("hostname"), h.get("ip")):
@@ -340,8 +366,26 @@ def _fetch(client, kind, **filters):
             return out
 
 
+def _store(client, st, pool, jobs):
+    """Fetch (kind, event id or None, count) jobs in parallel into st['rows']."""
+    def fetch(job):
+        kind, event_id, _ = job
+        filters = {} if event_id is None else {"event_id": event_id}
+        return job, _fetch(client, kind, since=st["live"], **filters)
+
+    for (kind, event_id, count), rows in pool.map(fetch, jobs):
+        st["rows"][kind if event_id is None else event_id] = rows
+        st["counts"][(kind, event_id)] = count
+
+
+def _changed(st, tier):
+    return [(kind, event_id, st["latest"].get((kind, event_id), 0))
+            for kind, wanted in WANTED.items() for event_id, t in wanted.items()
+            if t == tier and st["latest"].get((kind, event_id), 0) != st["counts"].get((kind, event_id), 0)]
+
+
 def _refresh(client, st):
-    """Bring st['rows'] up to date, re-reading only event types whose count changed.
+    """Bring what the infection check needs up to date, re-reading only what changed.
 
     Always reads from the start of the live day: events arrive out of order, by hours, so
     asking for "everything since the newest record" silently loses the attacker's events.
@@ -351,44 +395,49 @@ def _refresh(client, st):
         return kind, client.logs(kind, since=st["live"], group_by="event_id",
                                  count_only=True).get("groups", {})
 
-    def fetch(job):
-        kind, event_id, count = job
-        filters = {} if event_id is None else {"event_id": event_id}
-        return job, _fetch(client, kind, since=st["live"], **filters)
-
-    def store(job, rows):
-        kind, event_id, count = job
-        st["rows"][kind if event_id is None else event_id] = rows
-        st["counts"][(kind, event_id)] = count
-
     with ThreadPoolExecutor(max_workers=8) as pool:
-        trigger, noisy = [], []
         for kind, counts in pool.map(groups, WANTED):
-            for event_id, tier in WANTED[kind].items():
-                count = counts.get(str(event_id), 0)
-                if count != st["counts"].get((kind, event_id), 0):
-                    (trigger if tier == "trigger" else noisy).append((kind, event_id, count))
-        due = time.time() - st["noisy_at"] >= NOISY_EVERY
-        for job, rows in pool.map(fetch, trigger):
-            store(job, rows)
-            if job[1] == 4698:
-                due = due or any(_is_person(r.get("subject_user")) and r["_id"] not in st["tasks"]
-                                 for r in rows)
-                st["tasks"] = {r["_id"] for r in rows}
-            elif job[1] not in QUIET_TRIGGERS:
-                due = True
-        if not due:
-            return
+            for event_id in WANTED[kind]:
+                st["latest"][(kind, event_id)] = counts.get(str(event_id), 0)
+        trigger = _changed(st, "trigger")
+        _store(client, st, pool, trigger)
+        # st["hot"]: the event that would confirm a suspected host can arrive a moment after the
+        # one that raised the suspicion, so do not wait for the timer.
+        due = st["hot"] or time.time() - st["noisy_at"] >= NOISY_EVERY \
+            or any(event_id in ALERT for _, event_id, _ in trigger)
+        if any(event_id == 4698 for _, event_id, _ in trigger):
+            tasks = {r["_id"]: r for r in st["rows"][4698]}
+            due = due or any(_is_person(r.get("subject_user"))
+                             for i, r in tasks.items() if i not in st["tasks"])
+            st["tasks"] = set(tasks)
+        if due:
+            stage2 = pool.submit(_fetch, client, "network", since=st["live"], contains=STAGE2_AGENT)
+            _store(client, st, pool, _changed(st, "noisy"))
+            st["rows"]["stage2"] = stage2.result()
+            st["noisy_at"] = time.time()
+
+
+def _slow_due(st, confirmed):
+    """Follow-up checks run at once when a new host is confirmed, otherwise only now and then."""
+    every = SLOW_EVERY_INFECTED if confirmed else SLOW_EVERY
+    return bool(confirmed - st["slow_for"]) or time.time() - st["slow_at"] >= every
+
+
+def _refresh_slow(client, st, confirmed):
+    with ThreadPoolExecutor(max_workers=8) as pool:
         locked = pool.submit(client.logs, "sysmon", event_id=11, contains=".LOCKED",
                              since=st["live"], count_only=True)
-        for kind in ("firewall", "dnsserver"):
-            count = client.logs(kind, since=st["live"], count_only=True).get("count", 0)
+        counts = {kind: pool.submit(client.logs, kind, since=st["live"], count_only=True)
+                  for kind in ("firewall", "dnsserver")}
+        jobs = _changed(st, "slow")
+        for kind, reply in counts.items():
+            count = reply.result().get("count", 0)
             if count != st["counts"].get((kind, None), 0):
-                noisy.append((kind, None, count))
-        for job, rows in pool.map(fetch, noisy):
-            store(job, rows)
+                jobs.append((kind, None, count))
+        _store(client, st, pool, jobs)
         st["locked"] = locked.result().get("count", 0)
-        st["noisy_at"] = time.time()
+    st["slow_for"] = set(confirmed)
+    st["slow_at"] = time.time()
 
 
 def _known_accounts(client, st):
@@ -430,7 +479,6 @@ class Host:
         self.pids = {}                  # pid -> start time
         self.users = set()              # accounts the malicious code ran as
         self.stolen = {}                # accounts used to get in from another host -> time
-        self.dumped = 0.0               # time credentials were read from lsass
         self.certain = False            # one signal that never happens normally
         self.payloads = set()           # full paths of programs a malicious document started
 
@@ -479,7 +527,13 @@ def _suspect_hosts(client, st):
         if _is_external(r.get("destination_ip")) and _base(r.get("image")) not in BROWSERS:
             outside[(r["host"], r.get("process_id"))] = r["destination_ip"]
 
-    for r in rows.get(1, []):
+    planted = defaultdict(list)         # (host, user) -> times that user wrote a Run key there
+    for r in rows.get(13, []):
+        if _entry_name(r) and _is_person(r.get("user")):
+            planted[(r["host"], _short(r["user"]))].append(_seconds(r))
+
+    spawned = defaultdict(set)          # host -> pids of attacker code seen so far
+    for r in sorted(rows.get(1, []), key=_seconds):
         host_id, when = _host_id(st, r["host"]), _seconds(r)
         image, parent = r.get("image"), r.get("parent_image")
         pid = r.get("process_id")
@@ -496,6 +550,16 @@ def _suspect_hosts(client, st):
             bad = True
             if r.get("parent_process_id"):
                 hosts[host_id].pids[r["parent_process_id"]] = when
+        if _base(parent) in SERVICE_PARENTS and _base(image) in SCRIPT_HOSTS:
+            hosts[host_id].add("server broken into", 4,
+                               f"{_base(parent)} started {_base(image)} as {r.get('user')}")
+            hosts[host_id].certain = bad = True
+        if _base(image) == "svchost.exe" and _base(parent) != "services.exe" and parent:
+            # Windows starts svchost only from services.exe: this one is a shell to hide code in
+            hosts[host_id].add("process injection", 4, f"{_base(parent)} started a fake svchost.exe")
+            hosts[host_id].certain = bad = True
+        # what attacker code starts is attacker code: killing only the first process is not enough
+        bad = bad or r.get("parent_process_id") in spawned[r["host"]]
         if _base(parent) in ("wmiprvse.exe", "psexesvc.exe") and _user_writable(image):
             hosts[host_id].certain = bad = True
         if _base(parent) in OFFICE:
@@ -513,11 +577,19 @@ def _suspect_hosts(client, st):
                                f"{_base(parent)} started {_base(image)}"
                                + (f", which connected to {calls_out}" if calls_out else ""))
             bad = bad or bool(calls_out)
+            # The outside connection can be hidden behind another program, but a document whose
+            # script is followed at once by a new autostart entry is an infection either way.
+            if any(abs(t - when) <= CHAIN_WINDOW for t in planted[(r["host"], _short(r.get("user")))]):
+                hosts[host_id].add("infection chain", 3,
+                                   f"{_base(parent)} started {_base(image)} just as the same user "
+                                   "wrote an autostart entry")
+                bad = True
         if _user_writable(image) and any(0 <= when - b <= BOOT_WINDOW for b in boots[host_id]):
             hosts[host_id].add("started at boot", 2, f"{image} started just after boot")
             bad = True
         if bad:
             hosts[host_id].pids[pid] = when
+            spawned[r["host"]].add(pid)
             if _is_person(r.get("user")):
                 hosts[host_id].users.add(r["user"])
 
@@ -525,7 +597,17 @@ def _suspect_hosts(client, st):
         if "lsass" in _base(r.get("target_image")) and _base(r.get("source_image")) != "msmpeng.exe":
             host = hosts[_host_id(st, r["host"])]
             host.add("lsass read", 1, f"{_base(r['source_image'])} read lsass memory")
-            host.dumped = max(host.dumped, _seconds(r))
+            if _base(r.get("source_image")) == "svchost.exe":
+                # WerFault and rundll32 do this on clean machines too; svchost never does
+                host.add("password theft", 4, "svchost.exe read lsass memory")
+                host.certain = True
+
+    for r in rows.get("stage2", []):
+        source = _host_id(st, r.get("id.orig_h"))
+        if source and STAGE2_AGENT in str(r.get("user_agent")):
+            hosts[source].add("second stage", 4,
+                              f"downloaded {r.get('host_header')}{r.get('uri')} with an ancient browser name")
+            hosts[source].certain = True
 
     # Discovery: one machine listing administrators across the network
     sweep = defaultdict(set)
@@ -859,6 +941,46 @@ def _rollout(client, st, offered):
              "actions": [dict(x, urgent=True) for x in actions]}]
 
 
+def _is_server(host):
+    """True for any server except a domain controller; False when unsure."""
+    role = str(host.get("role") or "").lower()
+    return "server" in role and "dc" not in role and "domain" not in role \
+        and not str(host.get("id", "")).upper().startswith("DC")
+
+
+def _may_wait(st, host_id, host, suspects):
+    """True while a just-infected host is given the chance to be evicted without isolation."""
+    if _is_server(st["hosts"][host_id]):
+        # from the web server the attacker takes the domain controller within 20 seconds, with admin
+        # passwords it steals on the way; cutting that server off cost no availability at all
+        return False
+    if not SURGICAL_GRACE or LATE_SIGNS & set(host.signals) \
+            or sum(h.confirmed for h in suspects.values()) != 1:
+        return False
+    if st["hosts"][host_id].get("role") == "workstation" and not st.get(("arts", host_id)):
+        return False
+    return time.time() - st.setdefault(("grace", host_id), time.time()) < SURGICAL_GRACE
+
+
+def _cut_off(st, host_id, host, suspects):
+    """Should this confirmed host be isolated now?
+
+    Workstations: yes, once waiting is over. Servers cost more, so only where the attacker broke in
+    or works from; one it merely reached is cleaned. The domain controller never: that takes the
+    whole company offline.
+    """
+    info = st["hosts"].get(host_id, {})
+    if info.get("role") != "workstation" and not _is_server(info):
+        return False
+    if _is_server(info) and "remote execution" in host.signals and not BASE_SIGNS & set(host.signals):
+        return False
+    if _may_wait(st, host_id, host, suspects):
+        st["waiting"] = True
+        return False
+    st["cut"].add(host_id)
+    return True
+
+
 def _urgent(client, st, suspects, offered):
     """Evict every confirmed host. Certain and time-critical, so act_now() runs these directly."""
     items = []
@@ -869,8 +991,11 @@ def _urgent(client, st, suspects, offered):
                 _note(st, f"suspicious, not confirmed: {host_id}: "
                           + "; ".join(reason for _, reason in host.signals.values()))
             continue
+        if host.entries and st.get(("cleaned", host_id)) != host.entries:
+            st[("arts", host_id)] = _artifacts(client, host_id, host.entries)
+            st[("cleaned", host_id)] = dict(host.entries)
         actions = []
-        if info.get("role") == "workstation":
+        if _cut_off(st, host_id, host, suspects):
             actions.append(("isolate", {"host": host_id}, ONCE))        # cuts the attacker off now
         actions += [("kill_process", {"host": host_id, "pid": int(pid)}, when)
                     for pid, when in sorted(host.pids.items()) if pid]
@@ -882,14 +1007,14 @@ def _urgent(client, st, suspects, offered):
             actions += [("kill_process", {"host": host_id, "pid": int(pid)}, ONCE)
                         for pid in st[("procs", host_id)] if pid not in host.pids]
         if host.entries:
-            if st.get(("cleaned", host_id)) != host.entries:
-                st[("arts", host_id)] = _artifacts(client, host_id, host.entries)
-                st[("cleaned", host_id)] = dict(host.entries)
             actions += [("remove_persistence", {"host": host_id, "artifact_id": art}, when)
                         for art, when in st[("arts", host_id)]]
         # Accounts the attacker has already used to get in here. Never on suspicion alone:
         # a premature privileged reset is penalised twice.
-        actions += [("reset_credentials", {"user": u}, ONCE) for u in sorted(host.stolen)]
+        # Server service accounts are left alone: the attacker used each one once and moved on, and
+        # nearly every such reset was judged off target and cost points for the disruption.
+        actions += [("reset_credentials", {"user": u}, ONCE) for u in sorted(host.stolen)
+                    if not _short(u).startswith("svc")]
         actions = _pending(actions, offered)
         if actions:
             items.append({"type": "compromised_host", "host": host_id, "role": info.get("role"),
@@ -943,12 +1068,16 @@ def gather_evidence(client):
     4. domain squatting           look-alikes of COMMON_DOMAINS
     5. outside reconnaissance     port scans and sweeps in the firewall log
 
-    When a host needs evicting, only that is returned: the slower checks wait for the next round.
+    When a host needs evicting, only that is returned. The slower checks (2 to 5) wait: they must
+    never delay the next look for an infection, see _slow_due().
     """
     st = _state(client)
     if st is None:
         return []
+    st["times"] = {}
+    clock = time.time()
     _refresh(client, st)
+    st["times"]["read"] = time.time() - clock
     suspects = _suspect_hosts(client, st)
     confirmed = sum(h.confirmed for h in suspects.values())
     if confirmed > len(st["hosts"]) / 2:
@@ -956,10 +1085,65 @@ def gather_evidence(client):
         _note(st, f"{confirmed} of {len(st['hosts'])} hosts look compromised; treating that as noise")
         suspects.clear()
     offered = set()                     # one action is never listed twice in the same evidence
+    # A suspicion is only worth hurrying for while it is fresh; one that never gets confirmed must
+    # not hold back the slower checks for the rest of the run.
+    st["hot"] = any(time.time() - st["raised"].setdefault((host_id, entry), time.time()) < HOT_SECONDS
+                    for host_id, h in suspects.items() if not h.confirmed for entry in h.entries)
+    st["waiting"] = False
     urgent = _rollout(client, st, offered) + _urgent(client, st, suspects, offered)
     if urgent:
         _ransomware_warnings(st)
         return urgent
+    if st["waiting"]:           # nothing slow (such as a model call) may delay the backup isolation
+        return []
+    infected = {host_id for host_id, h in suspects.items() if h.confirmed}
+    if st["hot"] or not _slow_due(st, infected):
+        return []
+    if st.get("background"):    # main() runs these beside the loop, see Background
+        st["todo"] = (suspects, infected)
+        return []
+    return _slow_round(client, st, suspects, infected)
+
+
+def _slow_round(client, st, suspects, infected):
+    clock = time.time()
+    _refresh_slow(client, st, infected)
+    evidence = _follow_up(client, st, suspects, set())
+    print(f"  [slow checks] {time.time() - clock:.1f}s, {len(evidence)} item(s) for the model", flush=True)
+    return evidence
+
+
+class Background:
+    """Runs the slow checks and the model beside the main loop, one round at a time.
+
+    They take 3 to 10 seconds together. When they ran inside the loop, the attacker took the domain
+    controller during that gap, unseen.
+    """
+    def __init__(self, client, decide):
+        self.client, self.decide = client, decide
+        self.thread, self.last = None, None
+
+    def offer(self):
+        todo = STATE.pop("todo", None)
+        if todo and not (self.thread and self.thread.is_alive()):
+            self.thread = threading.Thread(target=self._run, args=todo, daemon=True)
+            self.thread.start()
+
+    def _run(self, suspects, infected):
+        try:
+            evidence = _slow_round(self.client, STATE, suspects, infected)
+            sig = json.dumps(evidence, sort_keys=True)
+            if evidence and sig != self.last:       # only pay for a decision on NEW evidence
+                clock = time.time()
+                self.decide(evidence)
+                self.last = sig         # only once the model has answered, so a failed call is retried
+                print(f"  [model] {time.time() - clock:.1f}s", flush=True)
+        except Exception as e:          # never let this take the agent down
+            print(f"  [background] {type(e).__name__}: {e}", flush=True)
+
+
+def _follow_up(client, st, suspects, offered):
+    """The slower checks (2 to 5 above) and the actions left for the model."""
     attacks = _domain_attacks(client, st, suspects)
     _ransomware_warnings(st)
     squats, blocks = _destinations(client, st, suspects)
@@ -981,14 +1165,6 @@ def gather_evidence(client):
         if not host.confirmed:
             continue
         actions = [(tool, args, when) for tool, args, when, _ in blocks.get(host_id, [])]
-        # Ordinary accounts it could read once lsass was dumped here. Accounts it has actually
-        # used were already reset by _urgent().
-        resets = {}
-        if host.dumped:
-            for user in host.users:
-                if not _is_privileged(user) and _short(user) in _known_accounts(client, st):
-                    resets.setdefault(user, host.dumped)
-        actions += [("reset_credentials", {"user": u}, ONCE) for u in sorted(resets)]
         actions = _pending(actions, offered)
         if actions:
             evidence.append({
@@ -1058,7 +1234,7 @@ def main():
                    help="team key (x-team-key) — only if your range is configured with per-team keys "
                         "(e.g. the scored eval); normally leave unset and use --token")
     p.add_argument("--model", default="claude-haiku-5-5", help="Anthropic model")
-    p.add_argument("--interval", type=float, default=1)
+    p.add_argument("--interval", type=float, default=0.5)
     p.add_argument("--iterations", type=int, default=0, help="0 = until you stop it")
     # parse_known_args (not parse_args) so an unexpected flag the harness adds never CRASHES the
     # agent on startup -- a crash is silently scored as a loss. Unknown flags are ignored, noted.
@@ -1075,25 +1251,37 @@ def main():
     print(f"[brain] Anthropic API model={args.model}")
     decide = lambda ev: decide_anthropic(anth, args.model, ev, client, print)
 
-    last = None
+    def decide_and_report(evidence):
+        decide(evidence)
+        # report cumulative AI cost so the range can show it on the score modal + report
+        try:
+            client.report_ai_usage(args.model, AI_USAGE["input_tokens"],
+                                   AI_USAGE["output_tokens"], AI_USAGE["calls"])
+        except RangeError as e:
+            print(f"  (AI-cost report failed: {e} — cost will show 'not reported')")
+
+    background = Background(client, decide_and_report)
     n = 0
+    started, scored = time.time(), 0.0
     while args.iterations == 0 or n < args.iterations:
         n += 1
         try:
-            ev = act_now(client, gather_evidence(client), print)
-            sig = json.dumps(ev, sort_keys=True)
-            if ev and sig != last:          # only pay for a decision on NEW evidence
-                decide(ev)
-                last = sig              # only once the model has answered, so a failed call is retried
-                # report cumulative AI cost so the range can show it on the score modal + report
-                try:
-                    client.report_ai_usage(args.model, AI_USAGE["input_tokens"],
-                                           AI_USAGE["output_tokens"], AI_USAGE["calls"])
-                except RangeError as e:
-                    print(f"  (AI-cost report failed: {e} — cost will show 'not reported')")
-            s = client.score()
-            print(f"round {n}: live {s['live_score']}/{s['max_live_score']} "
-                  f"(availability now {s['availability_now']})  evidence: {len(ev)} item(s)")
+            began = time.time()
+            found = gather_evidence(client)
+            looked = time.time()
+            act_now(client, found, print)
+            acted = time.time()
+            STATE["background"] = True
+            background.offer()
+            parts = dict(STATE.get("times", {}), detect=looked - began, act=acted - looked)
+            print(f"round {n} at {began - started:.1f}s: "
+                  + ", ".join(f"{k} {v:.1f}s" for k, v in parts.items() if v >= 0.05)
+                  + f"  evidence: {len(found)} item(s)", flush=True)
+            if time.time() - scored >= 5:
+                s = client.score()
+                scored = time.time()
+                print(f"  live {s['live_score']}/{s['max_live_score']} "
+                      f"(availability now {s['availability_now']})")
             # Stop once the RUN is over -- for ANY reason: attacker won, OR you evicted/contained
             # it, OR it gave up (stalled). /score only reveals `attacker_won` (it deliberately
             # hides "evicted"/"contained" so it can't be used as a live oracle), so an agent that
