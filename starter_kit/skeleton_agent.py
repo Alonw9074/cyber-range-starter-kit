@@ -27,9 +27,11 @@ import math
 import os
 import pathlib
 import re
+import statistics
 import time
 import urllib.request
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 from .client import RangeClient, RangeError
@@ -138,6 +140,19 @@ def refusal(client, name, args):
     return ""
 
 
+DONE = set()      # actions already carried out in this run
+
+
+def not_done(evidence):
+    out = []
+    for item in evidence:
+        actions = [a for a in item["actions"]
+                   if (a["tool"], json.dumps(a["args"], sort_keys=True)) not in DONE]
+        if actions:
+            out.append(dict(item, actions=actions))
+    return out
+
+
 def run_tool(client, name, args, say):
     try:
         why = refusal(client, name, args)
@@ -157,6 +172,7 @@ def run_tool(client, name, args, say):
                                                ("compromised_hosts", "iocs", "malicious_accounts") if k in args})
         else:                              return {"error": f"unknown tool {name}"}
         say(f"  [AI] {name} {json.dumps(args)}")
+        DONE.add((name, json.dumps(args, sort_keys=True)))
         return r
     except Exception as e:
         return {"error": str(e)}
@@ -303,9 +319,11 @@ def inventory(client, estate):
     # workstations are compared with each other; the DC and servers with every host
     group = {h["id"]: h.get("role") for h in estate.hosts}
     everywhere = defaultdict(set)
-    details, owners, found = {}, defaultdict(set), []
+    ids = [h["id"] for h in estate.hosts]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        details = dict(zip(ids, pool.map(client.host, ids)))
+    owners, found = defaultdict(set), []
     for h in estate.hosts:
-        details[h["id"]] = client.host(h["id"])
         for kind in KINDS:
             for item in details[h["id"]].get(kind, []):
                 sig = signature(item)
@@ -492,7 +510,7 @@ def why_bad_domain(name):
     if "xn--" in name:
         return "punycode look-alike"
     for label in name.split(".")[:-1]:
-        if len(label) >= 16:
+        if len(label) >= 16 and "-" not in label:
             counts = Counter(label)
             entropy = -sum(n / len(label) * math.log2(n / len(label)) for n in counts.values())
             if entropy > 3.5:
@@ -588,23 +606,225 @@ def should_isolate(estate, host, attacks_on_host, actions):
         and not info.get("isolated") and not info.get("encrypted")
 
 
+# -- reconnaissance and spreading, from connection records -----------------------------
+ADMIN_PORTS = {22, 135, 139, 445, 3389, 5985, 5986}
+SCAN_WINDOW = 300         # seconds
+SCAN_PORTS = 15           # ports tried on one machine within the window
+SCAN_HOSTS = 10           # machines tried on one port within the window
+
+
+def connections(records):
+    """(time, source, destination, port) from firewall, Zeek and Sysmon connection records."""
+    out = []
+    for r in records:
+        src = field(r, "src_ip", "id.orig_h", "source_ip")
+        dst = field(r, "dst_ip", "id.resp_h", "destination_ip")
+        port = field(r, "dst_port", "id.resp_p", "destination_port")
+        if src and dst and port.isdigit():
+            out.append((seconds(r) or 0, src, dst, int(port)))
+    return out
+
+
+def widest_scan(tries):
+    """Most ports on one machine, and most machines on one port, inside any time window."""
+    tries = sorted(tries)
+    ports, hosts, start = 0, 0, 0
+    per_host, per_port = defaultdict(Counter), defaultdict(Counter)
+    for when, dst, port in tries:
+        per_host[dst][port] += 1
+        per_port[port][dst] += 1
+        while when - tries[start][0] > SCAN_WINDOW:
+            _, old_dst, old_port = tries[start]
+            for table, a, b in ((per_host, old_dst, old_port), (per_port, old_port, old_dst)):
+                table[a][b] -= 1
+                if not table[a][b]:
+                    del table[a][b]
+            start += 1
+        ports, hosts = max(ports, len(per_host[dst])), max(hosts, len(per_port[port]))
+    return ports, hosts
+
+
+def outside_scanners(client, estate, live_day):
+    """Outside addresses that are certainly scanning us: many ports or many machines, fast."""
+    ours = {str(h.get("ip")) for h in estate.hosts}
+    records = events(client, "firewall", live_day) + events(client, "network", live_day, contains="conn")
+    tries = defaultdict(set)
+    for when, src, dst, port in connections(records):
+        if is_external(src) and (dst in ours or not is_external(dst)):
+            tries[src].add((when, dst, port))
+    found = []
+    for src, seen in sorted(tries.items()):
+        ports, hosts = widest_scan(seen)
+        if ports >= SCAN_PORTS or hosts >= SCAN_HOSTS:
+            found.append((src, f"{ports} ports on one machine, {hosts} machines on one port "
+                               f"within {SCAN_WINDOW // 60} minutes"))
+    return found
+
+
+def spreading_hosts(client, estate, live_day):
+    """host -> why. Workstations opening admin connections they have no business making."""
+    by_ip = {str(h.get("ip")): h for h in estate.hosts}
+    records = events(client, "sysmon", live_day, event_id=3) + events(client, "firewall", live_day) \
+        + events(client, "network", live_day, contains="conn")
+    reached = defaultdict(set)
+    for _, src, dst, port in connections(records):
+        a, b = by_ip.get(src), by_ip.get(dst)
+        if a and b and src != dst and port in ADMIN_PORTS and a.get("role") == "workstation":
+            reached[a["id"]].add((dst, b["id"], b.get("role")))
+    found = {}
+    for host, targets in sorted(reached.items()):
+        # workstation to workstation is never normal here; to a server only a new path counts
+        peers = {t for _, t, role in targets if role == "workstation"}
+        new = {t for ip, t, role in targets if role != "workstation" and len(peers) < 2
+               and not seen_before(client, "sysmon", ip, live_day, event_id=3, host=estate.names[host])}
+        if len(peers) >= 2 or len(peers | new) >= 3:
+            found[host] = f"admin-port connections to {', '.join(sorted(peers | new))}"
+    return found
+
+
+# -- footholds: behaviour seen in the attack chain itself -------------------------------
+OFFICE = ("excel.exe", "winword.exe", "outlook.exe", "powerpnt.exe")
+SHELLS = ("powershell.exe", "pwsh.exe", "cmd.exe", "wscript.exe", "cscript.exe", "mshta.exe")
+REMOTE_PARENTS = ("wmiprvse.exe", "psexesvc.exe")       # something started from another machine
+DROP_FOLDERS = ("\\programdata\\", "\\appdata\\", "\\temp\\", "\\users\\public\\")
+
+
+def base_name(path):
+    return str(path).replace("\\\\", "\\").split("\\")[-1].strip('"\' ').lower()
+
+
+def footholds(client, estate, live_day):
+    """host -> {why, programs, accounts, tasks} for machines the attacker is demonstrably on."""
+    found = defaultdict(lambda: {"why": set(), "programs": set(), "accounts": set(), "tasks": set()})
+
+    for r in events(client, "sysmon", live_day, event_id=1):
+        host = estate.find(field(r, "host"))
+        image, parent = field(r, "image"), field(r, "parent_image")
+        command, user = field(r, "command_line"), short_name(field(r, "user"))
+        if not host:
+            continue
+        name, above = base_name(image), base_name(parent)
+        dropped = any(d in parent.lower() for d in DROP_FOLDERS)
+        if above in OFFICE and name in SHELLS:
+            found[host]["why"].add(f"{above} started {name} (malicious document)")
+            found[host]["programs"] |= programs(command)
+            found[host]["accounts"].add(user)
+        if above in REMOTE_PARENTS and any(d in image.lower() for d in DROP_FOLDERS):
+            found[host]["why"].add(f"{name} was started remotely from a data folder (lateral movement)")
+            found[host]["programs"].add(name)
+            found[host]["accounts"].add(user)
+        if dropped and name in SHELLS and "get-localgroupmember" in command.lower():
+            found[host]["why"].add(f"{above} is listing administrators on other machines")
+            found[host]["programs"].add(above)
+            found[host]["accounts"].add(user)
+
+    # reading LSASS memory: the 0x10 bit of the access mask. Defender does this with 0x1000 only.
+    for r in events(client, "sysmon", live_day, event_id=10):
+        host, source = estate.find(field(r, "host")), base_name(field(r, "source_image"))
+        try:
+            mask = int(field(r, "granted_access"), 16)
+        except ValueError:
+            continue
+        if host and base_name(field(r, "target_image")) == "lsass.exe" and mask & 0x10 and source != "msmpeng.exe" and host in found:
+            found[host]["why"].add(f"{source} read LSASS memory (credential theft)")
+
+    # tasks created under a person's account on a machine already known to be compromised
+    for r in events(client, "eventlog", live_day, event_id=4698):
+        host, user = estate.find(field(r, "host")), short_name(field(r, "subject_user"))
+        if host in found and user not in ("localsystem", "system", ""):
+            found[host]["tasks"].add(field(r, "task_name").lower())
+    return dict(found)
+
+
+def foothold_actions(estate, host, clue, detail):
+    """Kill the implant, remove what restarts it, lock the stolen account, cut the machine off."""
+    actions = []
+    implants = {p for p in clue["programs"] if p not in SHELLS}
+    for proc in detail.get("processes", []):
+        if "pid" in proc and base_name(proc.get("path") or proc.get("name", "")) in implants:
+            actions.append({"tool": "kill_process", "args": {"host": host, "pid": proc["pid"]}})
+    for kind in AUTOSTART:
+        for item in detail.get(kind, []):
+            if "artifact_id" in item and (str(item.get("name", "")).lower() in clue["tasks"]
+                                          or programs(item) & implants):
+                actions.append({"tool": "remove_persistence",
+                                "args": {"host": host, "artifact_id": item["artifact_id"]}})
+    for user in sorted(clue["accounts"]):
+        # resetting the built-in administrator or a machine account on this evidence is too costly
+        if user and user not in ("administrator", "system", "krbtgt") and not user.endswith("$"):
+            actions.append({"tool": "reset_credentials", "args": {"user": user}})
+    info = next(h for h in estate.hosts if h["id"] == host)
+    if info.get("role") == "workstation" and not info.get("isolated") and not info.get("encrypted"):
+        actions.append({"tool": "isolate", "args": {"host": host}})
+    return actions
+
+
 # -- putting it together ---------------------------------------------------------------
+SENT = set()      # foothold findings already handed to the model
+ROUNDS = [0]
+FULL_SWEEP_EVERY = 3      # the slow checks take about a minute, so not every round
+
+
+def attack_day(days):
+    """The live day, or None while the newest day still looks like a full normal day."""
+    if len(days) < 2:
+        return max(days, default=None)
+    newest = max(days)
+    normal = statistics.median(n for d, n in days.items() if d != newest)
+    return newest if days[newest] < normal / 2 else None
+
+
+def quick_containment(client, estate, live_day):
+    """The cheap, high-confidence checks, so containment does not wait for the full sweep."""
+    evidence = []
+    clues = footholds(client, estate, live_day)
+    if len(clues) > len(estate.hosts) // 2:
+        print(f"  [detect] {len(clues)} of {len(estate.hosts)} hosts look compromised; treating that as noise")
+        clues = {}
+    for host, clue in sorted(clues.items()):
+        why = sorted(clue["why"])
+        print(f"  [foothold] {host}: {'; '.join(why)}")
+        actions = foothold_actions(estate, host, clue, client.host(host))
+        if actions:
+            evidence.append({"host": host, "reasons": why, "actions": actions})
+    for account in backdoor_accounts(client, live_day):
+        evidence.append({"reasons": [f"{account} was just created and made an administrator"],
+                         "actions": [{"tool": "disable_account", "args": {"user": account}}]})
+    return not_done(evidence)
+
+
 def gather_evidence(client):
     days = client.stats().get("by_day")
     if not days:
         return []
-    live_day = max(days)
+    live_day = attack_day(days)
+    if live_day is None:
+        print("  [detect] no attack traffic yet")
+        return []
+    ROUNDS[0] += 1
     estate = Estate(client.hosts())
+    urgent = quick_containment(client, estate, live_day)
+    signature_now = json.dumps(urgent, sort_keys=True)
+    if urgent and signature_now not in SENT:
+        SENT.add(signature_now)
+        return urgent
+    if ROUNDS[0] % FULL_SWEEP_EVERY != 1:
+        return urgent
     details, rare = inventory(client, estate)
     booted = boot_programs(client, estate, live_day)
     attacks = domain_attacks(client, estate, live_day)
 
     attacked = defaultdict(list)
     for a in attacks:
-        for host in a["hosts"]:
+        for host in a["hosts"] if a["attack"] not in ("mitm_suspected", "golden_ticket") else []:
             attacked[host].append(f"{a['attack']}: {a['why']}")
 
     evidence = []
+    confirmed = {item["host"] for item in urgent if "host" in item}
+    for item in urgent:        # anything the model has not carried out yet stays on the list
+        if "host" in item:
+            attacked[item["host"]] += item["reasons"]
+        evidence.append(item)
     for d in squatted_domains(client, estate, live_day):
         print(f"  [squatting] {d['domain'][:100]} asked by {d['hosts']}: {d['why']}")
         if d["new"]:      # one that was in use before today is only reported
@@ -624,7 +844,8 @@ def gather_evidence(client):
         if not (suspicious or odd or host in attacked):
             continue
 
-        actions, reasons = block_actions(client, estate, host, live_day)
+        # blocking addresses for a merely unusual program hit decoys, so it needs attack evidence
+        actions, reasons = block_actions(client, estate, host, live_day) if host in confirmed else ([], [])
         other_evidence = bool(attacked.get(host) or reasons)
 
         # further check before terminating: other evidence on the host AND the item itself looks bad
@@ -664,13 +885,22 @@ def gather_evidence(client):
         if item["actions"]:
             evidence.append(item)
 
+    for src, why in outside_scanners(client, estate, live_day):
+        print(f"  [recon] {src}: {why}")
+        evidence.append({"reasons": [f"outside address {src} is scanning the network: {why}"],
+                         "actions": [{"tool": "block_ioc", "args": {"ioc": src}}]})
+
+    for host, why in spreading_hosts(client, estate, live_day).items():
+        print(f"  [spreading] {host}: {why}")
+        info = next(h for h in estate.hosts if h["id"] == host)
+        if not info.get("isolated") and not info.get("encrypted"):
+            evidence.append({"host": host, "reasons": [f"{host} is spreading: {why}"],
+                             "actions": [{"tool": "isolate", "args": {"host": host}}]})
+
     recent = sorted(days)[-2:][0]      # today and the day before
     for warning in ransomware_signs(client, recent):
         print(f"  [RANSOMWARE] {warning}")
-    for account in backdoor_accounts(client, recent):
-        evidence.append({"reasons": [f"{account} was just created and made an administrator"],
-                         "actions": [{"tool": "disable_account", "args": {"user": account}}]})
-    return evidence
+    return not_done(evidence)
 
 
 # -- LLM transports (stdlib HTTP) ------------------------------------------------------
@@ -693,7 +923,7 @@ def decide_anthropic(key, model, evidence, client, say, rounds=4):
     hdr = {"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"}
     for _ in range(rounds):
         resp = _post(os.environ.get("ANTHROPIC_BASE_URL", "https://api.anthropic.com").rstrip("/") + "/v1/messages", hdr,
-                     {"model": model, "max_tokens": 1024, "system": SYSTEM, "tools": tools, "messages": msgs})
+                     {"model": model, "max_tokens": 4096, "system": SYSTEM, "tools": tools, "messages": msgs})
         u = resp.get("usage", {})          # track tokens so the range can show your AI cost
         AI_USAGE["input_tokens"] += u.get("input_tokens", 0)
         AI_USAGE["output_tokens"] += u.get("output_tokens", 0)
@@ -719,7 +949,7 @@ def main():
                    help="team key (x-team-key) — only if your range is configured with per-team keys "
                         "(e.g. the scored eval); normally leave unset and use --token")
     p.add_argument("--model", default="claude-haiku-5-5", help="Anthropic model")
-    p.add_argument("--interval", type=float, default=5)
+    p.add_argument("--interval", type=float, default=1)
     p.add_argument("--iterations", type=int, default=0, help="0 = until you stop it")
     # parse_known_args (not parse_args) so an unexpected flag the harness adds never CRASHES the
     # agent on startup -- a crash is silently scored as a loss. Unknown flags are ignored, noted.
