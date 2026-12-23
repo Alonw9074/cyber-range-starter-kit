@@ -23,7 +23,9 @@ import json
 import math
 import os
 import pathlib
+import queue
 import re
+import socket
 import statistics
 import threading
 import time
@@ -936,21 +938,6 @@ def _rollout(client, st, offered):
              "actions": [dict(x, urgent=True) for x in actions]}]
 
 
-def _web_attackers(client, st, host_id, since):
-    """Outside addresses, new to the site, that posted to it around the time the web shell ran."""
-    if ("web", host_id) not in st:
-        name = st["hosts"][host_id].get("hostname")
-        found = {r["remote_ip"]
-                 for r in client.logs("weblogs", host=name, since=st["live"], limit=500).get("results", [])
-                 if str(r.get("method")) == "POST" and _is_external(r.get("remote_ip"))
-                 and abs(_seconds(r) - since) <= 120
-                 and not _in_baseline(client, st, "weblogs", r["remote_ip"])}
-        if not found:
-            return []               # not logged yet: look again next round
-        st[("web", host_id)] = sorted(found)
-    return st[("web", host_id)]
-
-
 def _cut_off(st, host_id, host):
     """Should this confirmed host be isolated? Workstations always. A server where the attacker broke
     in or works from; one it merely reached is cleaned. The domain controller never."""
@@ -995,8 +982,6 @@ def _urgent(client, st, suspects, offered):
             actions += [("remove_persistence", {"host": host_id, "artifact_id": art}, when)
                         for art, when in st[("arts", host_id)]]
         # The web shell's operator: an outside address posting to a page nobody used before today
-        if "web shell" in host.signals:
-            actions += [("block_ioc", {"ioc": ip}, ONCE) for ip in _web_attackers(client, st, host_id, host.since)]
         # Accounts the attacker has been SEEN using to get in here. Never the other accounts held on
         # the host: in five live runs every such speculative reset was scored off target
         actions += [("reset_credentials", {"user": u}, ONCE) for u in sorted(host.stolen)]
@@ -1033,12 +1018,9 @@ def act_now(client, evidence, say):
         remaining = [x for x in item["actions"] if not x.get("urgent")]
         if urgent:
             say(f"  [evict] {item.get('host') or item['type']}: {'; '.join(item['reasons'])}")
-        if item["type"] == "ransomware_rollout":        # many hosts, a race: all at once
+        if urgent:              # all at once: the attacker's next step is seconds away
             with ThreadPoolExecutor(max_workers=8) as pool:
                 list(pool.map(run, urgent))
-        else:
-            for action in urgent:
-                run(action)
         if remaining:
             left.append(dict(item, actions=remaining))
     return left
@@ -1050,8 +1032,8 @@ def gather_evidence(client):
     Learned from graded runs, so think twice before undoing any of these:
       - Reset only accounts seen being used. Resets of accounts that were merely exposed on a
         compromised server were all scored off target.
-      - A web server starting a shell is enough to act on at once, and to block whoever posted to
-        it. Passwords were stolen only a step or two after that first event.
+      - A web server starting a shell is enough to act on at once. Passwords were stolen only a step
+        or two after that first event. Blocking whoever posted to it was scored off target.
       - `until` includes the cut-off itself, and attack events can be stamped exactly midnight.
       - Isolating every workstation during a rollout costs precision, but in the one extreme run
         that reached encryption the workstations stayed clean. Do not isolate before it starts.
@@ -1170,7 +1152,60 @@ def decide_anthropic(key, model, evidence, client, say, rounds=4):
              "content": json.dumps(run_tool(client, b["name"], b.get("input", {}), say))} for b in tool_uses]})
 
 
+class FastLookup:
+    """Remembers name lookups, so that a lost DNS packet cannot freeze the agent.
+
+    The client looks the range's name up again for every request, and about 1 lookup in 200 hung for
+    5 seconds. That is enough for the attacker to steal passwords: it cost a live run 7 points.
+    """
+    FRESH = 30                  # seconds before a remembered answer is renewed, in the background
+
+    def __init__(self, lookup):
+        self.lookup, self.known, self.renewing = lookup, {}, set()
+
+    def _ask(self, args, kwargs, answers):
+        try:
+            answers.put((True, self.lookup(*args, **kwargs)))
+        except Exception as e:
+            answers.put((False, e))
+
+    def _first(self, args, kwargs):
+        """Ask again every 0.3 s until one answer arrives, instead of waiting for a lost one."""
+        answers, tries = queue.Queue(), 5
+        for n in range(tries):
+            threading.Thread(target=self._ask, args=(args, kwargs, answers), daemon=True).start()
+            try:
+                ok, value = answers.get(timeout=0.3 if n < tries - 1 else 20)
+                break
+            except queue.Empty:
+                continue
+        else:
+            raise socket.gaierror(socket.EAI_AGAIN, "name lookup timed out")
+        if not ok:
+            raise value
+        return value
+
+    def _renew(self, key, args, kwargs):
+        try:
+            self.known[key] = (time.time(), self._first(args, kwargs))
+        except Exception:
+            pass                # keep using the last good answer
+        finally:
+            self.renewing.discard(key)
+
+    def __call__(self, *args, **kwargs):
+        key = (args, tuple(sorted(kwargs.items())))
+        if key not in self.known:
+            self.known[key] = (time.time(), self._first(args, kwargs))
+        asked, value = self.known[key]
+        if time.time() - asked > self.FRESH and key not in self.renewing:
+            self.renewing.add(key)
+            threading.Thread(target=self._renew, args=(key, args, kwargs), daemon=True).start()
+        return value
+
+
 def main():
+    socket.getaddrinfo = FastLookup(socket.getaddrinfo)
     load_dotenv()   # pick up starter_kit/.env (or ./.env) before the argparse defaults read os.environ
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--api", default=os.environ.get("RANGE_API", "http://localhost:8000"))
