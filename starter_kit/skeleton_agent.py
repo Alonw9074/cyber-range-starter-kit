@@ -1028,21 +1028,20 @@ def _note(st, text):
         print("  [detect] " + text)
 
 
-def _last_resort(st, suspects, offered):
-    """See DC_LAST_RESORT. The policy link comes seconds before the first machine is encrypted."""
+def _last_resort(st, hosts, suspects):
+    """Domain controllers to isolate instead of everything else, see DC_LAST_RESORT; [] if it is not time."""
+    is_dc = lambda h: str(h.get("role")).lower() == "dc"
+    hit = [h for h in hosts if h.get("encrypted")]
     linked = any(str(r.get("attribute", "")).lower() == "gplink" for r in st["rows"].get(5136, []))
-    held = [h for h, v in suspects.items() if v.confirmed
-            and str(st["hosts"].get(h, {}).get("role")).lower() == "dc"]
-    if not (DC_LAST_RESORT and linked and held):
-        return []
+    held = [h["id"] for h in hosts if is_dc(h) and h["id"] in suspects and suspects[h["id"]].confirmed]
+    if not DC_LAST_RESORT or not held or not (linked or hit) or not all(is_dc(h) for h in hit):
+        return []                       # also once another machine is hit: then isolate everything
     st["cut"] |= set(held)              # lets refusal() accept them
     st["dc_cut"] = True
-    actions = _pending([("isolate", {"host": h}, ONCE) for h in held], offered)
-    return [{"type": "ransomware_rollout", "reasons": ["the attacker linked a group policy from a "
-             "domain controller it holds"], "actions": [dict(x, urgent=True) for x in actions]}] if actions else []
+    return held
 
 
-def _rollout(client, st, offered):
+def _rollout(client, st, offered, suspects):
     """Once encryption is really running, cut off every machine it has not reached yet.
 
     It hits one host at a time, the domain controller first, then the servers, then the workstations,
@@ -1053,8 +1052,11 @@ def _rollout(client, st, offered):
     """
     hosts = client.hosts()
     hit = [h["id"] for h in hosts if h.get("encrypted")]
-    if st.get("dc_cut") and all(str(h.get("role")).lower() == "dc" for h in hosts if h.get("encrypted")):
-        return []                       # the domain controller is cut off and nothing else was hit
+    last = _last_resort(st, hosts, suspects)
+    if last:
+        actions = _pending([("isolate", {"host": h}, ONCE) for h in last], offered)
+        return [{"type": "ransomware_rollout", "reasons": ["the ransomware spreads from a domain controller the "
+                 "attacker holds"], "actions": [dict(x, urgent=True) for x in actions]}] if actions else []
     if hit:
         why = f"{len(hit)} host(s) already encrypted"
     elif (st["rows"].get(5136) or st["rows"].get(5137)) and any(
@@ -1260,7 +1262,7 @@ def gather_evidence(client):
                     for host_id, h in suspects.items() if not h.confirmed for entry in h.entries)
     st["unsure"] = any(not h.confirmed and any(w >= 2 for w, _ in h.signals.values()) for h in suspects.values())
     st["waiting"] = False
-    urgent = _last_resort(st, suspects, offered) + _rollout(client, st, offered) + _urgent(client, st, suspects, offered)
+    urgent = _rollout(client, st, offered, suspects) + _urgent(client, st, suspects, offered)
     if urgent:
         _ransomware_warnings(st)
         return urgent
