@@ -685,6 +685,8 @@ def spreading_hosts(client, estate, live_day):
 # -- footholds: behaviour seen in the attack chain itself -------------------------------
 OFFICE = ("excel.exe", "winword.exe", "outlook.exe", "powerpnt.exe")
 SHELLS = ("powershell.exe", "pwsh.exe", "cmd.exe", "wscript.exe", "cscript.exe", "mshta.exe")
+OFFICE_NORMAL = OFFICE + ("splwow64.exe", "msedge.exe", "chrome.exe", "msoia.exe", "onedrive.exe",
+                          "acrord32.exe", "officeclicktorun.exe", "teams.exe", "werfault.exe")
 REMOTE_PARENTS = ("wmiprvse.exe", "psexesvc.exe")       # something started from another machine
 DROP_FOLDERS = ("\\programdata\\", "\\appdata\\", "\\temp\\", "\\users\\public\\")
 
@@ -705,18 +707,16 @@ def footholds(client, estate, live_day):
             continue
         name, above = base_name(image), base_name(parent)
         dropped = any(d in parent.lower() for d in DROP_FOLDERS)
-        if above in OFFICE and name in SHELLS:
+        if above in OFFICE and name and name not in OFFICE_NORMAL:
             found[host]["why"].add(f"{above} started {name} (malicious document)")
-            found[host]["programs"] |= programs(command)
-            found[host]["accounts"].add(user)
+            found[host]["programs"] |= {name} | programs(command)
         if above in REMOTE_PARENTS and any(d in image.lower() for d in DROP_FOLDERS):
             found[host]["why"].add(f"{name} was started remotely from a data folder (lateral movement)")
             found[host]["programs"].add(name)
-            found[host]["accounts"].add(user)
+            found[host]["accounts"].add(user)        # the one kind of account we reset
         if dropped and name in SHELLS and "get-localgroupmember" in command.lower():
             found[host]["why"].add(f"{above} is listing administrators on other machines")
             found[host]["programs"].add(above)
-            found[host]["accounts"].add(user)
 
     # reading LSASS memory: the 0x10 bit of the access mask. Defender does this with 0x1000 only.
     for r in events(client, "sysmon", live_day, event_id=10):
@@ -727,6 +727,13 @@ def footholds(client, estate, live_day):
             continue
         if host and base_name(field(r, "target_image")) == "lsass.exe" and mask & 0x10 and source != "msmpeng.exe" and host in found:
             found[host]["why"].add(f"{source} read LSASS memory (credential theft)")
+
+    # what a shell started from a data folder on a compromised machine is the implant too
+    for r in events(client, "sysmon", live_day, event_id=1):
+        host, image = estate.find(field(r, "host")), field(r, "image")
+        if host in found and base_name(field(r, "parent_image")) in SHELLS \
+                and any(d in image.lower() for d in DROP_FOLDERS):
+            found[host]["programs"].add(base_name(image))
 
     # tasks created under a person's account on a machine already known to be compromised
     for r in events(client, "eventlog", live_day, event_id=4698):
@@ -750,8 +757,7 @@ def foothold_actions(estate, host, clue, detail):
                 actions.append({"tool": "remove_persistence",
                                 "args": {"host": host, "artifact_id": item["artifact_id"]}})
     for user in sorted(clue["accounts"]):
-        # resetting the built-in administrator or a machine account on this evidence is too costly
-        if user and user not in ("administrator", "system", "krbtgt") and not user.endswith("$"):
+        if user and user not in ("system", "krbtgt") and not user.endswith("$"):
             actions.append({"tool": "reset_credentials", "args": {"user": user}})
     info = next(h for h in estate.hosts if h["id"] == host)
     if info.get("role") == "workstation" and not info.get("isolated") and not info.get("encrypted"):
@@ -760,9 +766,9 @@ def foothold_actions(estate, host, clue, detail):
 
 
 # -- putting it together ---------------------------------------------------------------
-SENT = set()      # foothold findings already handed to the model
 ROUNDS = [0]
-FULL_SWEEP_EVERY = 3      # the slow checks take about a minute, so not every round
+FULL_SWEEP_EVERY = 5      # the slow checks take about a minute, so not every round
+ORDER = ("isolate", "kill_process", "remove_persistence", "disable_account", "reset_credentials")
 
 
 def attack_day(days):
@@ -774,9 +780,36 @@ def attack_day(days):
     return newest if days[newest] < normal / 2 else None
 
 
+def act(client, actions):
+    """Carry out high-confidence actions now, without waiting for the model."""
+    todo = [a for a in actions if (a["tool"], json.dumps(a["args"], sort_keys=True)) not in DONE]
+    for a in sorted(todo, key=lambda a: ORDER.index(a["tool"]) if a["tool"] in ORDER else len(ORDER)):
+        result = run_tool(client, a["tool"], a["args"], print)
+        if isinstance(result, dict) and result.get("error"):
+            print(f"  [act] {a['tool']} failed: {result['error']}")
+
+
+def ransomware_running(client, estate, live_day):
+    """True once encryption has really started, not merely been prepared."""
+    if any(h.get("encrypted") for h in estate.hosts):
+        return True
+    return client.logs("sysmon", event_id=1, contains="SYSVOL", since=live_day, count_only=True)["count"] > 0
+
+
+def stop_rollout(client, estate):
+    """The encryption reaches one host at a time: cut off every workstation not yet hit.
+    This costs precision on clean machines, but each one saved is worth more than it costs."""
+    targets = [h["id"] for h in estate.hosts if h.get("role") == "workstation"
+               and not h.get("encrypted") and not h.get("isolated")
+               and ("isolate", json.dumps({"host": h["id"]})) not in DONE]
+    print(f"  [RANSOMWARE] rollout running: isolating {len(targets)} untouched workstations")
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(lambda host: run_tool(client, "isolate", {"host": host}, print), targets))
+
+
 def quick_containment(client, estate, live_day):
-    """The cheap, high-confidence checks, so containment does not wait for the full sweep."""
-    evidence = []
+    """The cheap, high-confidence checks, acted on at once. Returns what was found."""
+    findings = []
     clues = footholds(client, estate, live_day)
     if len(clues) > len(estate.hosts) // 2:
         print(f"  [detect] {len(clues)} of {len(estate.hosts)} hosts look compromised; treating that as noise")
@@ -785,12 +818,14 @@ def quick_containment(client, estate, live_day):
         why = sorted(clue["why"])
         print(f"  [foothold] {host}: {'; '.join(why)}")
         actions = foothold_actions(estate, host, clue, client.host(host))
-        if actions:
-            evidence.append({"host": host, "reasons": why, "actions": actions})
+        findings.append({"host": host, "reasons": why, "actions": actions})
     for account in backdoor_accounts(client, live_day):
-        evidence.append({"reasons": [f"{account} was just created and made an administrator"],
+        findings.append({"reasons": [f"{account} was just created and made an administrator"],
                          "actions": [{"tool": "disable_account", "args": {"user": account}}]})
-    return not_done(evidence)
+    act(client, [a for item in findings for a in item["actions"]])
+    if ransomware_running(client, estate, live_day):
+        stop_rollout(client, estate)
+    return findings
 
 
 def gather_evidence(client):
@@ -804,12 +839,8 @@ def gather_evidence(client):
     ROUNDS[0] += 1
     estate = Estate(client.hosts())
     urgent = quick_containment(client, estate, live_day)
-    signature_now = json.dumps(urgent, sort_keys=True)
-    if urgent and signature_now not in SENT:
-        SENT.add(signature_now)
-        return urgent
-    if ROUNDS[0] % FULL_SWEEP_EVERY != 1:
-        return urgent
+    if ROUNDS[0] % FULL_SWEEP_EVERY:
+        return []
     details, rare = inventory(client, estate)
     booted = boot_programs(client, estate, live_day)
     attacks = domain_attacks(client, estate, live_day)
@@ -821,10 +852,10 @@ def gather_evidence(client):
 
     evidence = []
     confirmed = {item["host"] for item in urgent if "host" in item}
-    for item in urgent:        # anything the model has not carried out yet stays on the list
+    for item in urgent:
         if "host" in item:
             attacked[item["host"]] += item["reasons"]
-        evidence.append(item)
+
     for d in squatted_domains(client, estate, live_day):
         print(f"  [squatting] {d['domain'][:100]} asked by {d['hosts']}: {d['why']}")
         if d["new"]:      # one that was in use before today is only reported
@@ -879,7 +910,7 @@ def gather_evidence(client):
         item = dict(a, actions=[])
         # privileged resets are penalised if wrong, so they are reported and left to a person
         if account and not account.endswith("$") and not is_privileged(account) \
-                and a["attack"] in ("kerberoasting", "ntlm_relay"):
+                and confirmed & set(a["hosts"]) and a["attack"] in ("kerberoasting", "ntlm_relay"):
             item["actions"] = [{"tool": "reset_credentials", "args": {"user": account}}]
         print(f"  [{a['attack']}] {account or '-'} {a['hosts']}: {a['why']}")
         if item["actions"]:
