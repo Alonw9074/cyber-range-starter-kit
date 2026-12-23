@@ -179,6 +179,104 @@ class FootholdTests(unittest.TestCase):
         self.assertIn("only a server", agent.refusal(self.client, "isolate", {"host": "HR-WS-1"}))
 
 
+class RestrictedToolkitTests(FootholdTests):
+    """The bonus challenge: isolate, kill_process and disable_account answer HTTP 403."""
+
+    STEP = "2026-11-12T03:19:50Z"
+
+    class Range(FootholdTests.Range):
+        def _do(self, name, *args):
+            if name in agent.REMOVABLE:
+                raise agent.RangeError("POST /actions/%s -> HTTP 403: b'restricted toolkit'" % name)
+            return FakeClient._do(self, name, *args)
+
+        def disable_account(self, user): return self._do("disable_account", user)
+        def reset_credentials(self, user): return self._do("reset_credentials", user)
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(agent.REMOVED.clear)
+        agent.REMOVED.clear()
+
+    def infected(self, **facts):
+        when = agent._seconds({"timestamp": self.STEP})
+        return self.confirmed("infection chain", pids={77: when}, **facts)
+
+    def test_the_first_403_switches_to_the_restricted_toolkit(self):
+        said = []
+        agent._pending([("kill_process", {"host": "WKS01", "pid": 77}, 5.0)], set())
+        self.assertIn("403", agent.run_tool(self.client, "kill_process", {"host": "WKS01", "pid": 77}, said.append)["error"])
+        self.assertEqual(agent.REMOVED, set(agent.REMOVABLE))
+        self.assertEqual(sum("[bonus]" in line for line in said), 1)
+        # from now on a removed action is not even sent, and none is planned
+        self.assertIn("restricted toolkit", agent.run_tool(self.client, "isolate", {"host": "SRV-WEB"}, said.append)["error"])
+        self.assertEqual(self.actions({"WKS01": self.infected(), "SRV-WEB": self.confirmed("web shell", pids={41: 5.0})}), [])
+        self.assertEqual(self.client.sent, [])
+
+    def test_on_an_ordinary_range_nothing_is_blocked(self):
+        self.st["rows"] = {"stage2": [self.DOWNLOAD]}
+        self.assertEqual(self.actions({"WKS01": self.infected()}), [("kill_process", {"host": "WKS01", "pid": 77})])
+
+    DOWNLOAD = {"timestamp": "2026-11-12T03:20:40Z", "id.orig_h": "hr-ws-1", "id.resp_h": "104.16.85.20",
+                "host_header": "cdn.jsdelivr.net", "uri": "/update/stage2.bin",
+                "user_agent": "Mozilla/4.0 (compatible; MSIE 7.0)"}
+
+    def test_the_command_channel_is_cut_instead_of_killing(self):
+        agent.REMOVED.update(agent.REMOVABLE)
+        system = "C:\\Windows\\System32\\svchost.exe"
+        self.st["rows"] = {
+            "stage2": [self.DOWNLOAD],
+            22: [{"timestamp": self.STEP, "host": "HR-WS-1", "image": system, "process_id": 900,
+                  "query_name": "raw.githubusercontent.com", "query_results": "140.82.112.3"},
+                 # hours earlier, and a browser in the same second: neither is the attacker
+                 {"timestamp": "2026-11-12T01:00:00Z", "host": "HR-WS-1", "image": system, "process_id": 901,
+                  "query_name": "login.microsoftonline.com", "query_results": "20.190.159.0"},
+                 {"timestamp": self.STEP, "host": "HR-WS-1", "process_id": 902, "query_name": "news.example.org",
+                  "image": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", "query_results": "93.184.216.34"},
+                 # the same second on another machine
+                 {"timestamp": self.STEP, "host": "DC01-3", "image": system, "process_id": 903,
+                  "query_name": "graph.microsoft.com", "query_results": "20.70.246.20"}],
+            3: [{"timestamp": "2026-11-12T05:00:00Z", "host": "HR-WS-1", "image": "C:\\x\\powershell.exe",
+                 "process_id": 77, "destination_ip": "5.188.200.161"},
+                {"timestamp": self.STEP, "host": "HR-WS-1", "image": system, "process_id": 904,
+                 "destination_ip": "10.0.0.5"},
+                # contacted in the very second of the break-in, with no lookup: judged off target
+                # in three live runs out of three
+                {"timestamp": self.STEP, "host": "HR-WS-1", "image": system, "process_id": 909,
+                 "destination_ip": "185.156.45.137"},
+                # the channel rotates through several addresses: every one after the download counts,
+                # but not one from before it, from a browser, or on another machine
+                {"timestamp": "2026-11-12T03:45:23Z", "host": "HR-WS-1", "image": system, "process_id": 905,
+                 "destination_ip": "142.250.80.4"},
+                {"timestamp": "2026-11-12T02:00:00Z", "host": "HR-WS-1", "image": system, "process_id": 906,
+                 "destination_ip": "20.73.194.11"},
+                {"timestamp": "2026-11-12T04:00:00Z", "host": "HR-WS-1", "process_id": 907,
+                 "image": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", "destination_ip": "93.184.216.34"},
+                {"timestamp": "2026-11-12T04:00:00Z", "host": "DC01-3", "image": system, "process_id": 908,
+                 "destination_ip": "52.96.40.242"}]}
+        self.client.host = lambda host_id: {"network_connections": [
+            {"pid": 77, "remote_addr": "212.193.25.37", "state": "ESTABLISHED"},
+            {"pid": 5, "remote_addr": "52.113.194.132", "state": "ESTABLISHED"}]}
+        # a program the attacker installed makes the agent look at the host itself
+        got = self.actions({"WKS01": self.infected(payloads={"c:\\programdata\\zoom\\zoomupdate.exe"})})
+        self.assertEqual(sorted(a["domain"] for t, a in got if t == "sinkhole"),
+                         ["cdn.jsdelivr.net", "raw.githubusercontent.com"])
+        self.assertEqual(sorted(a["ioc"] for t, a in got if t == "block_ioc"),
+                         ["104.16.85.20", "140.82.112.3", "142.250.80.4", "212.193.25.37", "5.188.200.161"])
+        self.assertFalse({t for t, _ in got} & set(agent.REMOVABLE))
+        for tool, args in got:          # the guard lets every one of them through, once
+            self.assertEqual(agent.refusal(self.client, tool, args), "")
+            agent.run_tool(self.client, tool, args, lambda line: None)
+        self.assertEqual(self.actions({"WKS01": self.infected()}), [])
+
+    def test_the_attackers_own_account_is_reset_when_it_cannot_be_disabled(self):
+        agent.REMOVED.update(agent.REMOVABLE)
+        self.st["rows"] = {4720: [{"timestamp": self.STEP, "target_user": "CORP\\svc_update"}],
+                           4732: [{"timestamp": self.STEP, "member": "CORP\\svc_update", "group": "Administrators"}]}
+        self.assertEqual(self.actions({}), [("reset_credentials", {"user": "CORP\\svc_update"})])
+        self.assertEqual(agent.refusal(self.client, "reset_credentials", {"user": "CORP\\svc_update"}), "")
+
+
 class RunCacheTests(unittest.TestCase):
     """The cache of range lookups that lives for one run only."""
 

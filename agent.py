@@ -7,6 +7,10 @@ Two parts put together:
   - a cache of range lookups for the current run only (RunCache): the host list and a host's
     details are not fetched twice in a row before an action. Nothing is saved between runs.
 
+Bonus challenge (restricted toolkit): when isolate, kill_process or disable_account answers
+HTTP 403, or with --bonus, the agent stops using them and evicts by cutting the attacker's command
+channel instead, see _channel(). On an ordinary range nothing changes.
+
 One rule differs from `capit`: a workstation is never isolated. An infected workstation is only
 cleaned (its processes killed, its autostart entries removed). A server the attacker broke into is
 still cut off, and the domain controller never is.
@@ -164,6 +168,8 @@ def refusal(client, name, args):
 
 def run_tool(client, name, args, say):
     try:
+        if name in REMOVED:
+            return {"error": f"{name} is not in the restricted toolkit"}
         why = refusal(client, name, args)
         if why:
             say(f"  [refused] {name} {json.dumps(args)}: {why}")
@@ -184,6 +190,10 @@ def run_tool(client, name, args, say):
         mark_done(name, args)
         return r
     except Exception as e:
+        if name in REMOVABLE and "HTTP 403" in str(e) and not REMOVED:
+            REMOVED.update(REMOVABLE)
+            say(f"  [bonus] {name} answered 403: restricted toolkit, from now on only "
+                "remove_persistence, reset_credentials, block_ioc and sinkhole are used")
         return {"error": str(e)}
 
 
@@ -280,6 +290,13 @@ NOISY_EVERY = 10
 HOT_SECONDS = 10            # how long a suspected host is re-checked every round
 SLOW_EVERY = 30             # while no host is confirmed: the infection check must not wait for these
 SLOW_EVERY_INFECTED = 10
+
+# The bonus run takes these away: each answers HTTP 403. What is left can evict a foothold in one way
+# only, by cutting its command channel (block_ioc / sinkhole), see _channel(). Filled from the first
+# 403, or from the start with --bonus.
+REMOVABLE = ("isolate", "unisolate", "shutdown_all", "kill_process", "disable_account")
+REMOVED = set()
+CHANNEL_WINDOW = 2          # log seconds between an attacker step on a host and a lookup or connection
 
 STATE = {}                  # cache for this run, see _state()
 TRIGGERS = {}               # action -> time of the newest event that justifies it
@@ -437,9 +454,13 @@ def _refresh(client, st):
             due = due or any(_is_person(r.get("subject_user"))
                              for i, r in tasks.items() if i not in st["tasks"])
             st["tasks"] = set(tasks)
-        if due:
+        # Restricted toolkit: the command channel is the only thing left to cut, and it shows in the
+        # lookups, the connections and the second-stage download. Read them every round, all at
+        # once: in the first live run a slower read let the attacker reach its next step.
+        hunting = bool(REMOVED) and bool(st.get("infected"))
+        if due or hunting:
             stage2 = pool.submit(_fetch, client, "network", since=st["live"], contains=STAGE2_AGENT)
-            _store(client, st, pool, _changed(st, "noisy"))
+            _store(client, st, pool, _changed(st, "noisy") + (_changed(st, "slow") if hunting else []))
             st["rows"]["stage2"] = stage2.result()
             st["noisy_at"] = time.time()
 
@@ -1028,6 +1049,8 @@ def _rollout(client, st, offered):
     The domain controller itself stays online. Isolating clean machines is expensive, so a prepared group policy alone is not enough: a host must be
     encrypted, or a machine must be running a SYSVOL script on a day a group policy was changed.
     """
+    if "isolate" in REMOVED:
+        return []
     hosts = client.hosts()
     hit = [h["id"] for h in hosts if h.get("encrypted")]
     if hit:
@@ -1090,6 +1113,8 @@ def _cut_off(st, host_id, host, suspects):
     whole company offline.
     """
     info = st["hosts"].get(host_id, {})
+    if "isolate" in REMOVED:
+        return False
     if not _is_server(info):    # this branch: a workstation is cleaned and never isolated
         return False
     if _is_server(info) and "remote execution" in host.signals and not BASE_SIGNS & set(host.signals):
@@ -1099,6 +1124,91 @@ def _cut_off(st, host_id, host, suspects):
         return False
     st["cut"].add(host_id)
     return True
+
+
+def _channel(st, host_id, host):
+    """Restricted toolkit: what the attacker on this host talks to. -> [(tool, args, time)]
+
+    Without kill_process or isolate a foothold ends only when its command channel is cut. In the
+    recorded attacks the channel shows in four places:
+    1. the second-stage download, fetched under an ancient browser name;
+    2. a name lookup logged in the same second as the attacker's program starts or writes its
+       autostart entry, made through svchost or a program of its own;
+    3. the open connections of its processes, in the host's own details;
+    4. every outside address the host contacts after its second-stage download, other than from a
+       browser or an office program. The channel has several legs and rotates through them: in the
+       first live run the web server used three addresses, only the one that served the download
+       was blocked, and the foothold lived on (77.5, attacker stalled but not evicted).
+    Not a leg: an address the host contacts in the very second of the break-in, with no name lookup.
+    Blocking it was judged off target in three live runs out of three (1.2 points each).
+    The addresses belong to real cloud services, so a known domain is sinkholed, which leaves the
+    rest of that service alone. The address is blocked as well: in that run both were judged
+    effective for both legs that were cut. A wrong block costs a fifth of a point, a foothold that
+    survives costs the run.
+    """
+    pids = set(st.get(("procs", host_id), []))
+    for pid in host.pids:
+        try:
+            pids.add(int(pid))
+        except (TypeError, ValueError):
+            pass
+    steps = sorted({t for t in [*host.pids.values(), *host.entries.values()] if t and t != ONCE})
+    downloads = [r for r in st["rows"].get("stage2", [])
+                 if _host_id(st, r.get("id.orig_h")) == host_id and STAGE2_AGENT in str(r.get("user_agent"))]
+    since = min([t for t in map(_seconds, downloads) if t], default=None)
+    found = {}
+
+    def add(tool, key, value, why):
+        value = str(value or "").strip().lower().rstrip(".")
+        if not value or (tool, value) in found:
+            return
+        if tool == "sinkhole" and ("." not in value or value.endswith(".local") or _host_id(st, value)):
+            return                              # one of our own names
+        if tool == "block_ioc" and not _is_external(value):
+            return
+        found[(tool, value)] = (key, why)
+
+    def own(r):
+        try:
+            if int(r.get("process_id")) in pids:
+                return "one of its processes"
+        except (TypeError, ValueError):
+            pass
+        return "its program" if str(r.get("image") or "").lower() in host.payloads else ""
+
+    def mine(r):
+        if own(r) or _base(r.get("image")) in BROWSERS:
+            return own(r)
+        when = _seconds(r)
+        if when and any(abs(when - t) <= CHANNEL_WINDOW for t in steps):
+            return f"{_base(r.get('image'))} in the same second as an attacker step"
+        return ""
+
+    for r in downloads:
+        add("sinkhole", "domain", r.get("host_header"), "served the second stage")
+        add("block_ioc", "ioc", r.get("id.resp_h"), "served the second stage")
+    for r in st["rows"].get(22, []):
+        why = _host_id(st, r.get("host")) == host_id and mine(r)
+        if why:
+            add("sinkhole", "domain", r.get("query_name"), f"looked up by {why}")
+            for ip in re.split(r"[;,\s]+", str(r.get("query_results") or "")):
+                add("block_ioc", "ioc", ip, f"looked up by {why}")
+    for r in st["rows"].get(3, []):
+        if _host_id(st, r.get("host")) != host_id:
+            continue
+        why = own(r)
+        program = _base(r.get("image"))
+        if not why and since is not None and program not in BROWSERS | OFFICE | {"teams.exe"} \
+                and (_seconds(r) or 0) >= since - CHANNEL_WINDOW:
+            why = f"{program} after the second-stage download"
+        if why:
+            add("block_ioc", "ioc", r.get("destination_ip"), f"contacted by {why}")
+    for c in st.get(("conns", host_id), []):
+        if c.get("pid") in pids:
+            add("block_ioc", "ioc", c.get("remote_addr"), "open connection of one of its processes")
+    for (tool, value), (key, why) in sorted(found.items()):
+        _note(st, f"command channel of {host_id}: {value}: {why}")
+    return [(tool, {key: value}, ONCE) for (tool, value), (key, why) in sorted(found.items())]
 
 
 def _inspect(client, st, suspects):
@@ -1139,16 +1249,22 @@ def _urgent(client, st, suspects, offered):
         actions = []
         if _cut_off(st, host_id, host, suspects):
             actions.append(("isolate", {"host": host_id}, ONCE))        # cuts the attacker off now
-        actions += [("kill_process", {"host": host_id, "pid": int(pid)}, when)
-                    for pid, when in sorted(host.pids.items()) if pid]
+        if "kill_process" not in REMOVED:
+            actions += [("kill_process", {"host": host_id, "pid": int(pid)}, when)
+                        for pid, when in sorted(host.pids.items()) if pid]
         if host.payloads:
             if host_id in details:
                 st[("procs", host_id)] = [p["pid"] for p in details[host_id].get("processes", [])
                                           if "pid" in p and str(p.get("path", "")).lower() in host.payloads]
                 # look again if an entry is rewritten
                 st[("looked", host_id)] = (set(host.payloads), dict(host.entries))
-            actions += [("kill_process", {"host": host_id, "pid": int(pid)}, ONCE)
-                        for pid in st.get(("procs", host_id), []) if pid not in host.pids]
+            if "kill_process" not in REMOVED:
+                actions += [("kill_process", {"host": host_id, "pid": int(pid)}, ONCE)
+                            for pid in st.get(("procs", host_id), []) if pid not in host.pids]
+        if REMOVED:             # nothing can be killed or isolated: cut what it talks to instead
+            if host_id in details:
+                st[("conns", host_id)] = details[host_id].get("network_connections", [])
+            actions += _channel(st, host_id, host)
         if host.entries:
             actions += [("remove_persistence", {"host": host_id, "artifact_id": art}, when)
                         for art, when in st.get(("arts", host_id), [])]
@@ -1170,7 +1286,10 @@ def _urgent(client, st, suspects, offered):
     for r in rows.get(4728, []) + rows.get(4732, []):
         member = r.get("member")
         if _short(member) in created and "admin" in str(r.get("group", "")).lower():
-            actions = _pending([("disable_account", {"user": member}, _seconds(r))], offered)
+            # restricted toolkit: a reset locks the attacker out of its own account just as well, and
+            # resetting an account it created is not charged
+            tool = "reset_credentials" if "disable_account" in REMOVED else "disable_account"
+            actions = _pending([(tool, {"user": member}, _seconds(r))], offered)
             if actions:
                 items.append({"type": "backdoor_account", "account": member,
                               "reasons": [f"new account {member} added to {r.get('group')}"],
@@ -1224,6 +1343,7 @@ def gather_evidence(client):
         # more likely a rule misfiring in this world than an attacker on most of the network
         _note(st, f"{confirmed} of {len(st['hosts'])} hosts look compromised; treating that as noise")
         suspects.clear()
+    st["infected"] = {host_id for host_id, h in suspects.items() if h.confirmed}
     offered = set()                     # one action is never listed twice in the same evidence
     # A suspicion is only worth hurrying for while it is fresh; one that never gets confirmed must
     # not hold back the slower checks for the rest of the run.
@@ -1505,6 +1625,9 @@ def main():
     p.add_argument("--model", default="claude-haiku-5-5", help="Anthropic model")
     p.add_argument("--interval", type=float, default=0.5, help="accepted but ignored: always 0.5 s")
     p.add_argument("--iterations", type=int, default=0, help="0 = until you stop it")
+    p.add_argument("--bonus", action="store_true", default=os.environ.get("BONUS", "") == "1",
+                   help="practise the bonus challenge on an ordinary range: never isolate, kill a "
+                        "process or disable an account. On a restricted range this turns on by itself.")
     # parse_known_args (not parse_args) so an unexpected flag the harness adds never CRASHES the
     # agent on startup -- a crash is silently scored as a loss. Unknown flags are ignored, noted.
     args, unknown = p.parse_known_args()
@@ -1515,6 +1638,9 @@ def main():
     # both so the agent authenticates whether the harness supplies --api-key or --token.
     client = RunCache(RangeClient(args.api, api_key=args.api_key, token=args.token))
     client.warm()
+    if args.bonus:
+        REMOVED.update(REMOVABLE)
+        print("[bonus] restricted toolkit: remove_persistence, reset_credentials, block_ioc, sinkhole only")
     anth = os.environ.get("ANTHROPIC_API_KEY", "")
     if not anth:
         raise SystemExit("set ANTHROPIC_API_KEY to run the AI agent")

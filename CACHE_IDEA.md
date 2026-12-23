@@ -7,6 +7,34 @@ verdicts are saved in a file, so the next run starts with what the last one lear
 Everything is in `agent.py` (the starter-kit skeleton plus the cache). It is still one file,
 standard library only (`sqlite3`), and parses as Python 3.9.
 
+## On branch `bonus_version`
+
+`agent.py` here is the `cache_only` agent plus a mode for the bonus challenge, where `isolate`,
+`unisolate`, `shutdown_all`, `kill_process` and `disable_account` answer HTTP 403.
+
+- The mode turns on by itself at the first 403 from one of those actions, or from the start with
+  `--bonus` (or `BONUS=1`) to practise on an ordinary range. On an ordinary range nothing changes.
+- Once on, the agent no longer plans the removed actions. It still removes autostart entries and
+  resets accounts the attacker used, and it resets the attacker's own new account instead of
+  disabling it.
+- To evict, it cuts the command channel of each infected host (`_channel`): the domain and address
+  that served the second stage, any name looked up in the same log second as an attacker step on
+  that host, the open connections of the attacker's processes, and every outside address the host
+  contacts after its second-stage download other than from a browser or an office program.
+
+One live run with `--bonus` so far, a web server break-in, before the last rule existed: **77.5,
+attacker stalled but not evicted**. All four channel cuts were judged effective (two domains, two
+addresses), so the range does count these as the command channel. The foothold survived because the
+channel rotated through three addresses and only one was cut; 3 passwords were lost (12 points)
+and resetting `CORP\Administrator` was judged off target (3 points for the disruption). The last
+rule was added for that.
+
+Three more live runs with `--bonus`, all document break-ins on a workstation: **98.3, 98.5, 98.6,
+all evicted**, no passwords lost. Removing the autostart entry, sinkholing the download's domain
+and blocking its address were judged effective every time. A fourth action was off target every
+time (1.2 points): blocking an address the host contacted in the second of the break-in. That
+block has been removed; the version without it and the web server case are **not run live yet**.
+
 ## On branch `cache_only`
 
 `agent.py` here is the agent logic of branch `capit` at commit `985702a`, plus the cache of
