@@ -157,6 +157,20 @@ points of precision (score 97.5). We have only the scorecard of that run, so it 
 Speed is what counts. In O1 another agent took the same steps one attacker step later: 3 passwords were already gone,
 and it scored 88.
 
+## What the other branches report
+
+Taken from teammates' commit messages. We do not have the logs of these runs, so they are **not checked by us** and
+not counted in the 29 attacks.
+
+| Branch, commit | Runs | What it suggests about the attacker |
+|---|---|---|
+| `first_try_with_db`, `3fda922` | 85.1 (workstation), 81.6 (server) | On the web server, killing its processes and removing its autostart entries **did not stop it**. Isolating the server did in our runs |
+| `merged_v2`, `7381e8b` | 98.0, 98.0, 97.6 | None given; this version still blocked the web attacker's address |
+| `merged_v2`, `cc4b382` | 99.8 three times, all web server | Blocking the web attacker's address was judged off target **every time**, as in O2 |
+| `first_try_with_db`, `b753eec` | 99.8 (Word), 99.9 (web server) | Our cleaning without isolation, and isolating SRV-WEB, also work in another agent |
+| `merged_v2`, `dcf5465` | 99.7, 99.8, 99.9, 99.6 | The same, with the rules for never-seen activity added |
+| `first_try_with_db`, `b68ab93` | 98.8 (last live run) | A good run ends about 6 seconds in, before any language model is asked |
+
 ## Its weak spots
 
 1. **It repeats itself.** All 25 runs that got as far as the download used the same path and the same ancient browser name,
