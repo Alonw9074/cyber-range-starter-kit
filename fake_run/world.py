@@ -41,13 +41,17 @@ def parse(stamp):
 class Recording:
     """The snapshot plus the injected attack, sorted by time."""
 
-    def __init__(self, folder=SNAPSHOT):
+    def __init__(self, folder=SNAPSHOT, inject=True):
         if not (folder / "meta.json").exists():
             raise SystemExit("No snapshot in %s. Make one first:\n    python -m fake_run.snapshot <range url>" % folder)
         load = lambda name: json.loads((folder / name).read_text(encoding="utf-8"))
         self.meta = load("meta.json")
         self.hosts = load("hosts.json")
+        self.host_details = load("host_details.json") if (folder / "host_details.json").exists() else {}
         self.records = {kind: load(kind + ".json") for kind in ("sysmon", "eventlog", "defender")}
+        for kind in ("network", "dnsserver"):               # copied since the first_try detection reads them
+            if (folder / (kind + ".json")).exists():
+                self.records[kind] = load(kind + ".json")
         self.copied = sum(len(rows) for rows in self.records.values())
         self.live_start = parse(self.meta["live_day"] + "T00:00:00Z")
         self.live_end = parse(self.meta["newest_record"])
@@ -56,7 +60,8 @@ class Recording:
         self.injected = []                      # (kind, record), for the report only
         self._next_id = 9000000
         self._pid = 20000
-        self._attack()
+        if inject:
+            self._attack()
         for rows in self.records.values():
             rows.sort(key=lambda r: (r["timestamp"], r["_id"]))
 
@@ -107,7 +112,10 @@ class Recording:
         return pid
 
     def _attack(self):
-        zero, user = "HR-WS-170", "CORP\\asmith"
+        # The range gives its machines new names at every reset, so they are picked by id.
+        name = {h["id"]: h["hostname"] for h in self.hosts}
+        zero, server, second, third, dc = (name[i] for i in ("WKS02", "SRV-FILE", "WKS03", "WKS11", "DC01"))
+        user = "CORP\\asmith"
         home = "C:\\Users\\asmith\\AppData\\Roaming\\Microsoft\\Windows\\wupdmgr.exe"
         zero_ip = self.by_name[zero]["ip"]
         # Round 2: a document starts PowerShell, which fetches and runs a script.
@@ -127,17 +135,17 @@ class Recording:
         self._add("sysmon", 4, 0.31, zero, event_id=10, source_image=RUNDLL32, target_image=LSASS,
                   granted_access="0x1438", user=user, source_process_id=self._pid)
         # Rounds 5-6: it moves sideways as the administrator.
-        server_pid = self._hop(5, 0.20, "SRV-FILE01", zero_ip)
-        self._hop(5, 0.45, "LEGAL-WS-201", zero_ip)
-        self._hop(6, 0.20, "FIN-LT-15", zero_ip)
-        self._add("eventlog", 6, 0.60, "DC01-7", event_id=4624, target_user="CORP\\Administrator", logon_type=3,
-                  ip_address=self.by_name["SRV-FILE01"]["ip"], logon_process="NtLmSsp", logon_id="0x7a310")
-        self._add("eventlog", 6, 0.62, "DC01-7", event_id=7045, service_name="PSEXESVC", image_path=PSEXESVC,
+        server_pid = self._hop(5, 0.20, server, zero_ip)
+        self._hop(5, 0.45, second, zero_ip)
+        self._hop(6, 0.20, third, zero_ip)
+        self._add("eventlog", 6, 0.60, dc, event_id=4624, target_user="CORP\\Administrator", logon_type=3,
+                  ip_address=self.by_name[server]["ip"], logon_process="NtLmSsp", logon_id="0x7a310")
+        self._add("eventlog", 6, 0.62, dc, event_id=7045, service_name="PSEXESVC", image_path=PSEXESVC,
                   service_type="user mode service", start_type="demand start", subject_user="CORP\\Administrator")
         # Round 7: a second channel.
-        self._beacon(7, 0.40, "SRV-FILE01", "CORP\\Administrator", "C:\\Windows\\Temp\\wupdmgr.exe", server_pid, C2_SECOND)
+        self._beacon(7, 0.40, server, "CORP\\Administrator", "C:\\Windows\\Temp\\wupdmgr.exe", server_pid, C2_SECOND)
         # Round 8: it deletes the backups Windows keeps, the usual step before encrypting.
-        for part, host in ((0.20, "SRV-FILE01"), (0.35, "LEGAL-WS-201"), (0.50, "FIN-LT-15")):
+        for part, host in ((0.20, server), (0.35, second), (0.50, third)):
             self._proc(8, part, host, "CORP\\Administrator", W32 + "\\vssadmin.exe",
                        "vssadmin.exe delete shadows /all /quiet", "C:\\Windows\\Temp\\wupdmgr.exe")
 
@@ -156,6 +164,13 @@ class FakeRange:
         self.queries = []                                  # one entry per read
         self.actions = []                                  # every action that reached the range
         self.ai_usage = None
+        self._text = {}                                    # record id -> its text, for `contains`
+
+    def _text_of(self, record):
+        text = self._text.get(record["_id"])
+        if text is None:
+            text = self._text[record["_id"]] = json.dumps(_public(record)).lower()
+        return text
 
     def next_round(self):
         self.round += 1
@@ -171,7 +186,10 @@ class FakeRange:
         return [dict(h) for h in self.rec.hosts]
 
     def host(self, host):
-        raise RangeError("GET /host/%s -> not in the snapshot (host state was not copied)" % host)
+        if host not in self.rec.host_details:
+            raise RangeError("GET /host/%s -> not in the snapshot (host details were not copied)" % host)
+        self._asked("host %s" % host, 0)
+        return json.loads(json.dumps(self.rec.host_details[host]))
 
     def stats(self, **_filters):
         by_day = {}
@@ -191,12 +209,16 @@ class FakeRange:
                 if r["timestamp"] <= self.now and (since is None or r["timestamp"] >= since)
                 and (until is None or r["timestamp"] < until) and (host is None or r["host"] == host)
                 and (event_id is None or r.get("event_id") == event_id)
-                and (contains is None or contains.lower() in json.dumps(_public(r)).lower())]
+                and (contains is None or contains.lower() in self._text_of(r))]
         page = [] if count_only else [_public(r) for r in rows[offset:offset + limit]]
         more = offset + len(page) < len(rows) and not count_only
         self._asked("logs %s%s" % (kind, "" if event_id is None else " event %s" % event_id), len(page))
         return {"count": len(rows), "returned": len(page), "offset": offset,
                 "next_offset": offset + len(page) if more else None, "results": page}
+
+    def logs_latest(self, kind, n=200, **filters):
+        total = self.logs(kind, count_only=True, **filters)["count"]
+        return self.logs(kind, offset=max(0, total - n), limit=n, **filters)
 
     def score(self):
         return {"live_score": 0, "max_live_score": 0, "availability_now": 1.0}

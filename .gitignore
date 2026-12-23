@@ -1,2 +1,4 @@
 # The agent's saved verdicts: made on each machine, not shared.
 judgment_cache.db
+__pycache__/
+*.pyc

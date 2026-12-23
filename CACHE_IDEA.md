@@ -7,6 +7,31 @@ verdicts are saved in a file, so the next run starts with what the last one lear
 Everything is in `agent.py` (the starter-kit skeleton plus the cache). It is still one file,
 standard library only (`sqlite3`), and parses as Python 3.9.
 
+## On branch `first_try_with_db`: the cache joined to a real detection
+
+This branch is `first_try` (the detection in `starter_kit/skeleton_agent.py`) merged with
+`test_db_idea` (the cache). `agent.py` now holds both, so it can be submitted on its own:
+
+- `detect()` is the first_try detection, copied unchanged. There are two copies of it until
+  the team settles on one file.
+- `to_items()` turns each finding into cache items, split by what the suggested action is
+  aimed at. Each item keeps the finding's reasons and its own suggested actions.
+
+| Item | Identity | Verdict kept |
+| --- | --- | --- |
+| `domain` | the domain to sinkhole | between runs |
+| `address` | the outside address to block | between runs |
+| `software` | the program signatures to remove or kill | between runs |
+| `host` | the host and the kinds of signal on it | this run only |
+| `attack` | the attack and the account | this run only |
+| `account` | the account the attacker created | this run only |
+
+- first_try's limits on actions are kept: never `shutdown_all`, `isolate` only a workstation.
+- The system prompt is first_try's, with the verdict step added.
+
+The numbers under "The fake run" below were measured on `test_db_idea` with its demo
+detection and an earlier copy of the example range. They do not describe this branch.
+
 ## How it works
 
 Each round the detection returns evidence items. Before anything reaches the model, the

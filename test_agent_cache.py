@@ -23,6 +23,10 @@ class FakeClient:
         self.sent = []
         self.fail = set(fail)
 
+    def hosts(self):
+        return [{"id": "DC01", "role": "dc"}, {"id": "SRV-FILE", "role": "fileserver"}] + \
+            [{"id": "WKS%02d" % n, "role": "workstation"} for n in range(1, 10)]
+
     def _do(self, name, *args):
         if name in self.fail:
             raise agent.RangeError("%s refused" % name)
@@ -231,6 +235,142 @@ class ActionLedgerTests(unittest.TestCase):
         self.run_tool("declare", {"iocs": ["a"]})
         self.run_tool("declare", {"iocs": ["a"]})
         self.assertEqual(len(self.client.sent), 2)
+
+
+class GuardTests(unittest.TestCase):
+    """The limits first_try puts on the model's actions."""
+
+    def test_a_server_is_never_isolated_and_nothing_is_shut_down(self):
+        store, client, said = JudgmentStore(), FakeClient(), []
+        self.addCleanup(store.close)
+        for name, args in (("isolate", {"host": "DC01"}), ("isolate", {"host": "SRV-FILE"}),
+                           ("isolate", {"host": "NOPE"}), ("shutdown_all", {})):
+            self.assertIn("error", agent.run_tool(client, name, args, said.append, store))
+            self.assertIsNone(store.action_done(name, args))        # a refusal is not remembered as done
+        self.assertEqual(client.sent, [])
+        self.assertEqual(len(said), 4)
+        agent.run_tool(client, "isolate", {"host": "WKS01"}, said.append, store)
+        self.assertEqual(client.sent, [("isolate", "WKS01")])
+
+
+class RunOnlyTests(unittest.TestCase):
+    """Verdicts about one range (a host, an account) are not carried into the next run."""
+
+    def test_only_verdicts_about_what_a_thing_is_are_saved(self):
+        path = os.path.join(tempfile.mkdtemp(), "cache.db")
+        software = evidence("software", {"signatures": ["scheduled_tasks: updater upd.exe"]}, target="WKS01")
+        attack = evidence("attack", {"attack": "kerberoasting", "account": "jdoe"}, target="WKS01")
+        host = evidence("host", {"host": "WKS02", "signals": ["ntlm_relay"]}, target="WKS02")
+        first = JudgmentStore(path, run_kinds=agent.RUN_ONLY_KINDS)
+        first.record_verdict(software, "malicious", 0.9, "dropper")
+        first.record_verdict(attack, "malicious", 0.9, "roasting")
+        first.record_verdict(host, "benign", 0.95, "admin work")
+        again = evidence("attack", {"attack": "kerberoasting", "account": "jdoe"}, target="WKS05")
+        plan = first.resolve([again, evidence("host", {"host": "WKS02", "signals": ["ntlm_relay"]},
+                                              target="WKS02", revision=2)])
+        self.assertEqual((len(plan["known_bad"]), plan["cleared"]), (1, 1))     # known within the run
+        first.close()
+        second = JudgmentStore(path, run_kinds=agent.RUN_ONLY_KINDS)
+        self.addCleanup(second.close)
+        self.assertEqual(second.kept(), (0, 1))                                 # only the software verdict
+        plan = second.resolve([software, attack, host])
+        self.assertEqual([i["kind"] for i in plan["known_bad"]], ["software"])
+        self.assertEqual(sorted(i["kind"] for i in plan["new"]), ["attack", "host"])
+
+
+class DetectionTests(unittest.TestCase):
+    """first_try's detection feeding the cache, on a small range in the real record layout."""
+
+    DOMAIN = "login.microsoftonline.com.cdn-auth.net"
+
+    def small_range(self):
+        import datetime
+        from fake_run.world import FakeRange
+
+        ids = ["DC01"] + ["WKS%02d" % n for n in range(1, 6)]
+        names = {i: i.replace("WKS", "DESK-") for i in ids}
+        hosts = [{"id": i, "hostname": names[i], "role": "dc" if i == "DC01" else "workstation",
+                  "ip": "10.0.0.%d" % (10 + n), "isolated": False, "encrypted": False} for n, i in enumerate(ids)]
+        usual = {"artifact_id": "art-1", "type": "autorun", "name": "OneDrive",
+                 "path": "C:\\Program Files\\OneDrive\\OneDrive.exe", "command": "OneDrive.exe /background"}
+        details = {i: {"processes": [], "autoruns": [dict(usual)], "services": [], "scheduled_tasks": []} for i in ids}
+        for host, user, pid, artifact in (("WKS01", "jdoe", 4321, "art-9"), ("WKS02", "asmith", 5555, "art-3")):
+            path = "C:\\Users\\%s\\AppData\\Roaming\\upd.exe" % user
+            details[host]["scheduled_tasks"].append({"artifact_id": artifact, "type": "task", "name": "Updater",
+                                                     "path": path, "command": path + " -k"})
+            details[host]["processes"].append({"pid": pid, "name": "upd.exe", "path": path,
+                                               "user": "CORP\\" + user, "command_line": "upd.exe -k"})
+        records = {"sysmon": [], "eventlog": [], "defender": []}
+        for n, host in enumerate(("WKS01", "WKS02")):
+            records["sysmon"].append({
+                "source": "sysmon", "host": names[host], "timestamp": "2026-11-12T00:1%d:00Z" % n, "event_id": 22,
+                "image": "C:\\Users\\x\\AppData\\Roaming\\upd.exe", "query_name": self.DOMAIN,
+                "query_results": "203.0.113.9", "user": "CORP\\x", "process_id": 1, "_id": 100 + n})
+        records["sysmon"].append({
+            "source": "sysmon", "host": names["WKS03"], "timestamp": "2026-11-11T09:00:00Z", "event_id": 22,
+            "image": "C:\\Program Files\\chrome.exe", "query_name": "github.com", "query_results": "140.82.112.3",
+            "user": "CORP\\y", "process_id": 2, "_id": 50})
+
+        class Recording:
+            pass
+
+        rec = Recording()
+        rec.hosts, rec.records, rec.host_details = hosts, records, details
+        rec.meta = {"live_day": "2026-11-12"}
+        rec.live_start = datetime.datetime(2026, 11, 12)
+        rec.round_end = lambda n: rec.live_start + datetime.timedelta(hours=n)
+        rng = FakeRange(rec)
+        rng.next_round()
+        return rng
+
+    def setUp(self):
+        self.addCleanup(setattr, agent, "_post", agent._post)
+
+    def test_findings_become_items_the_cache_recognises(self):
+        items = agent.gather_evidence(self.small_range())
+        kinds = sorted((i["kind"], i["target"]) for i in items)
+        self.assertEqual(kinds, [("domain", ""), ("software", "WKS01"), ("software", "WKS02")])
+        domain = next(i for i in items if i["kind"] == "domain")                # found 3 ways, asked once
+        self.assertEqual((domain["identity"], domain["seen_on"]), ({"domain": self.DOMAIN}, ["WKS01", "WKS02"]))
+        one, two = [i for i in items if i["kind"] == "software"]
+        self.assertEqual(identity_key(one["kind"], one["identity"]), identity_key(two["kind"], two["identity"]))
+        self.assertEqual([a["tool"] for a in one["actions"]], ["remove_persistence", "kill_process"])
+        self.assertEqual(one["actions"][1]["args"], {"host": "WKS01", "pid": 4321})
+
+    def test_one_verdict_cleans_every_host_with_the_same_program(self):
+        rng = self.small_range()
+        items = agent.gather_evidence(rng)
+        domain = next(i for i in items if i["kind"] == "domain")
+        one, two = [i for i in items if i["kind"] == "software"]
+        store = JudgmentStore(run_kinds=agent.RUN_ONLY_KINDS)
+        self.addCleanup(store.close)
+        call = lambda a: (a["tool"], a["args"])
+        model = FakeModel(
+            [verdict(domain, "malicious"), call(domain["actions"][0]), verdict(one, "malicious")]
+            + [call(a) for a in one["actions"]],
+            [],
+            [call(a) for a in two["actions"]])
+        agent._post = model
+        decide = lambda plan: agent.decide_anthropic("key", "claude-haiku-5-5", plan, rng, lambda _: None, store)
+        plans = agent.decide_round(store, items, decide, say=lambda _: None)
+        self.assertEqual([i["kind"] for i in plans[0]["new"]], ["domain", "software"])
+        self.assertEqual([i["target"] for i in plans[1]["known_bad"]], ["WKS02"])      # no second verdict
+        self.assertEqual([(a["action"], a["args"].get("host", "")) for a in rng.actions],
+                         [("sinkhole", ""), ("remove_persistence", "WKS01"), ("kill_process", "WKS01"),
+                          ("remove_persistence", "WKS02"), ("kill_process", "WKS02")])
+        again = agent.decide_round(store, agent.gather_evidence(rng), decide, say=lambda _: None)[0]
+        self.assertEqual((again["new"], again["known_bad"], again["skipped"]), ([], [], 3))   # nothing left to pay for
+
+    def test_a_host_is_the_same_question_whatever_addresses_it_talked_to(self):
+        def finding(address):
+            return {"host": "WKS01", "terminate": [],
+                    "reasons": ["new, uncommon outside address " + address, "kerberoasting: 9 tickets"],
+                    "actions": [{"tool": "block_ioc", "args": {"ioc": address}},
+                                {"tool": "isolate", "args": {"host": "WKS01"}}]}
+        one, two = (next(i for i in agent.to_items([finding(a)]) if i["kind"] == "host")
+                    for a in ("203.0.113.9", "198.51.100.7"))
+        self.assertEqual(one["identity"], {"host": "WKS01", "signals": ["kerberoasting", "new_address"]})
+        self.assertEqual(one["id"], two["id"])
 
 
 class DecisionTests(unittest.TestCase):

@@ -1,8 +1,9 @@
 """Save a copy of a range's logs to disk, so the fake run can replay real records.
 
     python -m fake_run.snapshot <range url> [--days 3]
+    python -m fake_run.snapshot <range url> --hosts-only     (add host details to a copy)
 
-Read-only: it only sends GET requests to /hosts and /logs/*, never an action, and it never
+Read-only: it only sends GET requests to /hosts, /host/* and /logs/*, never an action, and it never
 starts, stops or resets anything. It reads the last ``--days`` baseline days plus the live
 day (the newest day in the range's own statistics) for the sources the demo detection uses.
 The copy goes to fake_run/snapshot/, which is kept out of git: it is someone's range data.
@@ -20,8 +21,7 @@ import urllib.request
 OUT = pathlib.Path(__file__).parent / "snapshot"
 PAGE = 2000                      # the API refuses a larger limit
 # what to copy: (kind, event id or None for all)
-WANTED = [("sysmon", None), ("eventlog", 4624), ("eventlog", 7045), ("eventlog", 4698), ("eventlog", 4672),
-          ("defender", None)]
+WANTED = [("sysmon", None), ("eventlog", None), ("defender", None), ("network", None), ("dnsserver", None)]
 
 
 def get(base, path, **query):
@@ -51,15 +51,33 @@ def pull(base, kind, event_id, since, until, counter):
     return rows
 
 
+def copy_host_details(base, hosts, counter):
+    """Each host's processes, autostarts, services and tasks, as they are right now."""
+    details = {}
+    for h in hosts:
+        details[h["id"]] = get(base, "/host/" + urllib.parse.quote(h["id"]))
+        counter[0] += 1
+        time.sleep(0.25)
+    (OUT / "host_details.json").write_text(json.dumps(details), encoding="utf-8")
+    return details
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("url", help="the range's base URL")
     p.add_argument("--days", type=int, default=3, help="baseline days to copy (the newest ones)")
+    p.add_argument("--hosts-only", action="store_true",
+                   help="only copy the host details (the logs already copied are left alone)")
     args = p.parse_args()
 
     OUT.mkdir(exist_ok=True)
     requests = [0]
     hosts = get(args.url, "/hosts")["hosts"]
+    if args.hosts_only:
+        copy_host_details(args.url, hosts, requests)
+        print("host details of %d hosts in %d requests" % (len(hosts), requests[0] + 1))
+        return
+    copy_host_details(args.url, hosts, requests)
     stats = get(args.url, "/logs/stats")
     requests[0] += 2
     days = sorted(stats["by_day"])
