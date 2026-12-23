@@ -62,15 +62,16 @@ class GuardTests(unittest.TestCase):
             self.addCleanup(getattr(agent, name).clear)
             getattr(agent, name).clear()
 
-    def test_a_server_is_never_isolated_and_nothing_is_shut_down(self):
+    def test_the_model_may_isolate_nothing_and_shut_nothing_down(self):
         client, said = FakeClient(), []
         for name, args in (("isolate", {"host": "DC01"}), ("isolate", {"host": "SRV-FILE"}),
                            ("isolate", {"host": "NOPE"}), ("shutdown_all", {})):
             self.assertIn("error", agent.run_tool(client, name, args, said.append))
         self.assertEqual(client.sent, [])
         self.assertEqual(len(said), 4)
-        agent.run_tool(client, "isolate", {"host": "WKS01"}, said.append)
-        self.assertEqual(client.sent, [("isolate", "WKS01")])
+        # this branch: not a workstation either
+        self.assertIn("error", agent.run_tool(client, "isolate", {"host": "WKS01"}, said.append))
+        self.assertEqual(client.sent, [])
 
     def test_only_an_address_the_detection_listed_may_be_blocked(self):
         client = FakeClient()
@@ -131,7 +132,7 @@ class FootholdTests(unittest.TestCase):
         self.st["rows"] = {1: [self.SHELL]}
         host = agent._suspect_hosts(self.client, self.st)["SRV-WEB"]
         self.assertTrue(host.confirmed)
-        self.assertIn("only workstations", agent.refusal(self.client, "isolate", {"host": "SRV-WEB"}))
+        self.assertIn("only a server", agent.refusal(self.client, "isolate", {"host": "SRV-WEB"}))
         self.assertEqual(self.actions({"SRV-WEB": host}),
                          [("isolate", {"host": "SRV-WEB"}), ("kill_process", {"host": "SRV-WEB", "pid": 41})])
         # the detection decided it, so the isolation is now allowed; the address that sent the
@@ -148,30 +149,34 @@ class FootholdTests(unittest.TestCase):
         self.assertIn("known attacker entry", found["WKS01"].signals)
         self.assertTrue(found["WKS01"].confirmed)
 
-    def test_a_fresh_infection_on_a_workstation_is_first_cleaned_without_isolation(self):
-        fresh = self.confirmed(pids={77: 5.0})
-        self.assertEqual(self.actions({"WKS01": fresh}), [("kill_process", {"host": "WKS01", "pid": 77})])
-        self.assertTrue(self.st["waiting"])          # nothing slow may run while it waits to isolate
+    def test_a_workstation_is_cleaned_and_never_isolated(self):
+        kill = [("kill_process", {"host": "WKS01", "pid": 77})]
+        # caught at its first step, in a form we do not know, or with the attacker already further on
+        for signs in (("infection chain",), (), ("infection chain", "second stage"), ("password theft",)):
+            host = self.confirmed(*signs, pids={77: 5.0})
+            self.assertEqual(self.actions({"WKS01": host}), kill, signs)
+        self.assertFalse(self.st.get("waiting"))     # no isolation to wait for: the slower checks go on
+        self.assertIn("only a server", agent.refusal(self.client, "isolate", {"host": "WKS01"}))
 
-    def test_a_workstation_where_the_attacker_is_past_its_first_step_is_isolated(self):
-        late = self.confirmed("password theft", pids={77: 5.0})
-        self.assertEqual(self.actions({"WKS01": late}),
-                         [("isolate", {"host": "WKS01"}), ("kill_process", {"host": "WKS01", "pid": 77})])
+    def test_once_encryption_runs_only_servers_are_cut_off(self):
+        hosts = [dict(h, encrypted=(h["id"] == "DC01")) for h in self.HOSTS]
+        self.client.hosts = lambda: hosts
+        found = agent._rollout(self.client, self.st, set())
+        self.assertEqual([a["args"]["host"] for item in found for a in item["actions"]], ["SRV-WEB"])
 
     def test_only_an_account_the_attacker_logged_on_with_is_reset_and_no_service_account(self):
         host = self.confirmed("remote execution", stolen={"CORP\\Administrator": 5.0, "CORP\\svc_srvadmin": 5.0})
-        self.assertEqual(self.actions({"WKS01": host}),
-                         [("isolate", {"host": "WKS01"}), ("reset_credentials", {"user": "CORP\\Administrator"})])
+        self.assertEqual(self.actions({"WKS01": host}), [("reset_credentials", {"user": "CORP\\Administrator"})])
         self.assertEqual(agent.refusal(self.client, "reset_credentials", {"user": "CORP\\Administrator"}), "")
         self.assertIn("only accounts", agent.refusal(self.client, "reset_credentials", {"user": "CORP\\bwilson3"}))
 
     def test_the_domain_controller_is_never_isolated(self):
         self.assertEqual(self.actions({"DC01": self.confirmed("password theft")}), [])
-        self.assertIn("only workstations", agent.refusal(self.client, "isolate", {"host": "DC01"}))
+        self.assertIn("only a server", agent.refusal(self.client, "isolate", {"host": "DC01"}))
 
     def test_a_server_the_detection_did_not_confirm_may_not_be_isolated(self):
-        self.assertIn("only workstations", agent.refusal(self.client, "isolate", {"host": "SRV-WEB01"}))
-        self.assertEqual(agent.refusal(self.client, "isolate", {"host": "HR-WS-1"}), "")
+        self.assertIn("only a server", agent.refusal(self.client, "isolate", {"host": "SRV-WEB01"}))
+        self.assertIn("only a server", agent.refusal(self.client, "isolate", {"host": "HR-WS-1"}))
 
 
 class RunCacheTests(unittest.TestCase):
@@ -295,9 +300,10 @@ class LoopTests(unittest.TestCase):
         agent.Background = Beside
         agent.load_dotenv = lambda: None
         argv, key = sys.argv, os.environ.get("ANTHROPIC_API_KEY")
-        sys.argv = ["agent.py", "--api", "http://localhost:1", "--api-key", "k", "--interval", "0.5", "--iterations", "9",
+        sys.argv = ["agent.py", "--api", "http://localhost:1", "--api-key", "k", "--interval", "10", "--iterations", "9",
                     "--surprise-flag", "x"]
         os.environ["ANTHROPIC_API_KEY"] = "test-key"
+        began = time.time()
         try:
             agent.main()
         finally:
@@ -310,6 +316,7 @@ class LoopTests(unittest.TestCase):
             if thread is not None:
                 thread.join(10)
         self.assertEqual(Range.rounds, 3)                          # three rounds, then the run ended
+        self.assertLess(time.time() - began, 8)                    # --interval 10 is ignored: it looks every 0.5 s
         self.assertEqual(len(model.requests), 2)                   # one decision: the same evidence is not sent twice
         self.assertEqual(made[0].sent, [("sinkhole", "micros0ft.com")])
 

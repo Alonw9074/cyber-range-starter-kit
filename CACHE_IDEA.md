@@ -7,6 +7,17 @@ verdicts are saved in a file, so the next run starts with what the last one lear
 Everything is in `agent.py` (the starter-kit skeleton plus the cache). It is still one file,
 standard library only (`sqlite3`), and parses as Python 3.9.
 
+## On branch `cache_only`
+
+`agent.py` here is the agent logic of branch `capit` at commit `985702a`, plus the cache of
+range lookups for the current run only (`RunCache`), with one rule changed: a workstation is
+never isolated. An infected workstation is only cleaned (its processes killed, its autostart
+entries removed). A server the attacker broke into is still cut off, and the domain controller
+never is. Not run live yet in this form.
+
+The section below was written for `first_try_with_db` and still holds here, except for the
+`capit` commit it names.
+
 ## On branch `first_try_with_db`: the judgment cache was removed
 
 The judgment cache is no longer in this branch's `agent.py`. It lives on branch
