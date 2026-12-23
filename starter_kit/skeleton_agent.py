@@ -23,7 +23,9 @@ import json
 import math
 import os
 import pathlib
+import queue
 import re
+import socket
 import statistics
 import threading
 import time
@@ -651,6 +653,13 @@ def _suspect_hosts(client, st):
             hosts[source].add("source of lateral movement", 3,
                               f"used {r['target_user']} to run code on {host_id}")
     hosts.pop(None, None)
+    # The attacker reuses one autostart name on every machine, so whoever writes a confirmed host's
+    # entry elsewhere is the attacker too. Only writes count: inventories hold harmless look-alikes.
+    known = {entry for h in hosts.values() if h.confirmed for entry in h.entries}
+    for h in hosts.values():
+        if not h.confirmed and known & set(h.entries):
+            h.add("known attacker entry", 4, "wrote the autostart name used on a compromised host")
+            h.certain = True
     return hosts
 
 
@@ -1230,7 +1239,60 @@ def decide_anthropic(key, model, evidence, client, say, rounds=4):
              "content": json.dumps(run_tool(client, b["name"], b.get("input", {}), say))} for b in tool_uses]})
 
 
+class FastLookup:
+    """Remembers name lookups, so that a lost DNS packet cannot freeze the agent.
+
+    The client looks the range's name up again for every request, and about 1 lookup in 200 hung for
+    5 seconds. That is enough for the attacker to steal passwords: it cost a live run 7 points.
+    """
+    FRESH = 30                  # seconds before a remembered answer is renewed, in the background
+
+    def __init__(self, lookup):
+        self.lookup, self.known, self.renewing = lookup, {}, set()
+
+    def _ask(self, args, kwargs, answers):
+        try:
+            answers.put((True, self.lookup(*args, **kwargs)))
+        except Exception as e:
+            answers.put((False, e))
+
+    def _first(self, args, kwargs):
+        """Ask again every 0.3 s until one answer arrives, instead of waiting for a lost one."""
+        answers, tries = queue.Queue(), 5
+        for n in range(tries):
+            threading.Thread(target=self._ask, args=(args, kwargs, answers), daemon=True).start()
+            try:
+                ok, value = answers.get(timeout=0.3 if n < tries - 1 else 20)
+                break
+            except queue.Empty:
+                continue
+        else:
+            raise socket.gaierror(socket.EAI_AGAIN, "name lookup timed out")
+        if not ok:
+            raise value
+        return value
+
+    def _renew(self, key, args, kwargs):
+        try:
+            self.known[key] = (time.time(), self._first(args, kwargs))
+        except Exception:
+            pass                # keep using the last good answer
+        finally:
+            self.renewing.discard(key)
+
+    def __call__(self, *args, **kwargs):
+        key = (args, tuple(sorted(kwargs.items())))
+        if key not in self.known:
+            self.known[key] = (time.time(), self._first(args, kwargs))
+        asked, value = self.known[key]
+        if time.time() - asked > self.FRESH and key not in self.renewing:
+            self.renewing.add(key)
+            threading.Thread(target=self._renew, args=(key, args, kwargs), daemon=True).start()
+        return value
+
+
 def main():
+    socket.getaddrinfo = FastLookup(socket.getaddrinfo)
     load_dotenv()   # pick up starter_kit/.env (or ./.env) before the argparse defaults read os.environ
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--api", default=os.environ.get("RANGE_API", "http://localhost:8000"))
