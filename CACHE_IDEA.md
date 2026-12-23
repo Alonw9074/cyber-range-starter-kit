@@ -9,14 +9,14 @@ standard library only (`sqlite3`), and parses as Python 3.9.
 
 ## On branch `first_try_with_db`: the cache around the team's agent logic
 
-`agent.py` holds two parts, so it can be submitted on its own:
+`agent.py` holds three parts, so it can be submitted on its own:
 
-- The agent logic of branch `merged` (`starter_kit/skeleton_agent.py` there), unchanged: how
-  it reads the logs, what it detects, its limits on actions, and the urgent actions it takes
-  itself with no model call (`act_now`: evict a confirmed host, disable a backdoor account,
-  isolate untouched workstations once encryption runs).
-- The cache, around the model step only. `to_items()` turns the evidence that is left for
-  the model into cache items, one per suggested action.
+- The agent logic of branch `capit` (`starter_kit/skeleton_agent.py` there, commit `9c686a2`),
+  unchanged: how it reads the logs, what it detects, its limits on actions, the urgent actions
+  it takes itself with no model call (`act_now`), and its loop, which runs the slower checks
+  and the model beside the detection so that neither delays the next look for an infection.
+- The cache, in front of the model step only (`cached_decision`). `to_items()` turns the
+  evidence that is left for the model into cache items, one per suggested action.
 
 | Item | Identity | Verdict kept |
 | --- | --- | --- |
@@ -31,7 +31,13 @@ standard library only (`sqlite3`), and parses as Python 3.9.
   to the model.
 - Whether an action is repeated is decided by the agent logic (`_pending`). The cache only
   keeps a record of the actions of the run.
-- The system prompt is the merged branch's, with the verdict step added.
+- The system prompt is the `capit` branch's, with the verdict step added.
+- The model step runs in a background thread, so the cache is used by one thread at a time
+  (a lock) and never by the detection loop.
+- A second, much smaller cache holds range lookups for the current run only (`RunCache`):
+  the host list for 3 seconds and one host's details for 1 second, both dropped as soon as
+  the agent acts on what they describe. Nothing is saved. On the saved day with 0.3 s per
+  request it cut the time to the first action from 2.6 s to 1.7 s, and 2 of 13 requests.
 
 The numbers under "The fake run" below were measured on `test_db_idea` with its demo
 detection and an earlier copy of the example range. They do not describe this branch.

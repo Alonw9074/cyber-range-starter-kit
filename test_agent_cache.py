@@ -5,8 +5,10 @@
 No range and no model are contacted: the range client and the model reply are faked.
 """
 import os
+import socket
 import sys
 import tempfile
+import time
 import unittest
 
 import agent
@@ -213,6 +215,14 @@ class ActionRecordTests(unittest.TestCase):
         self.addCleanup(self.store.close)
 
     def test_an_action_that_was_sent_is_in_the_runs_record(self):
+        for name in ("DONE", "TRIGGERS"):
+            self.addCleanup(getattr(agent, name).update, dict(getattr(agent, name)))
+            self.addCleanup(getattr(agent, name).clear)
+        # an address the detection did not list may not be blocked, by the model or from the cache
+        unlisted = agent.run_tool(self.client, "block_ioc", {"ioc": "203.0.113.9"}, lambda _: None, self.store)
+        self.assertIn("only addresses", unlisted["error"])
+        self.assertEqual(self.store.summary()["actions"], 0)
+        agent._pending([("block_ioc", {"ioc": "203.0.113.9"}, agent.ONCE)], set())      # the detection lists it
         agent.run_tool(self.client, "block_ioc", {"ioc": "203.0.113.9"}, lambda _: None, self.store)
         self.assertIsNotNone(self.store.action_done("block_ioc", {"ioc": "203.0.113.9"}))
         self.assertEqual(self.store.summary()["actions"], 1)
@@ -241,8 +251,8 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(client.sent, [("isolate", "WKS01")])
 
 
-class ServerFootholdTests(unittest.TestCase):
-    """Added on this branch: a confirmed server is cut off, and what it exposed is reset."""
+class FootholdTests(unittest.TestCase):
+    """What the team logic does with a machine the attacker got into."""
 
     HOSTS = [{"id": "SRV-WEB", "hostname": "SRV-WEB01", "role": "fileserver"},
              {"id": "DC01", "hostname": "DC01-3", "role": "dc"},
@@ -250,32 +260,31 @@ class ServerFootholdTests(unittest.TestCase):
 
     class Range(FakeClient):
         def hosts(self):
-            return ServerFootholdTests.HOSTS
-
-        earlier = []
-        POST = {"timestamp": "2026-11-12T00:00:00Z", "host": "SRV-WEB01", "method": "POST",
-                "path": "/api/v1/attach", "remote_ip": "175.190.19.138"}
+            return FootholdTests.HOSTS
 
         def host(self, host_id):
-            return {"logged_on_users": {"SRV-WEB": ["svc_appadmin", "Administrator"],
-                                        "WKS01": ["bwilson3", "rlopez3"]}.get(host_id, [])}
+            return {}
 
         def logs(self, kind, **filters):
-            return {"results": [self.POST] if kind == "weblogs" else self.earlier}
+            return {"results": []}
 
     def setUp(self):
-        for name in ("DONE", "TRIGGERS", "EVICTING"):
-            saved = type(getattr(agent, name))(getattr(agent, name))
+        for name in ("DONE", "TRIGGERS", "STATE"):
+            saved = dict(getattr(agent, name))
             getattr(agent, name).clear()
             self.addCleanup(getattr(agent, name).update, saved)
             self.addCleanup(getattr(agent, name).clear)
         self.client = self.Range()
-        self.st = {"hosts": {h["id"]: h for h in self.HOSTS}, "rows": {}, "said": set(),
-                   "live": "2026-11-12T00:00:00Z", "names": {}}
+        self.st = agent.STATE
+        self.st.update(hosts={h["id"]: h for h in self.HOSTS}, rows={}, said=set(), seen={}, cut=set(),
+                       live="2026-11-12T00:00:00Z", before="2026-11-11T23:59:59Z",
+                       names={"srv-web01": "SRV-WEB", "hr-ws-1": "WKS01", "dc01-3": "DC01"})
 
-    def confirmed(self, **facts):
+    def confirmed(self, *signs, **facts):
         host = agent.Host()
         host.certain = True
+        for sign in signs:
+            host.add(sign, 4, sign)
         for name, value in facts.items():
             setattr(host, name, value)
         return host
@@ -284,50 +293,128 @@ class ServerFootholdTests(unittest.TestCase):
         return [(a["tool"], a["args"]) for item in agent._urgent(self.client, self.st, suspects, set())
                 for a in item["actions"]]
 
-    def test_a_confirmed_server_is_isolated_and_the_accounts_it_exposed_are_reset(self):
-        found = self.actions({"SRV-WEB": self.confirmed(dumped=5.0, users={"CORP\\svc_web"})})
-        # the account logged on to it, and not the service accounts
-        self.assertEqual(found, [("isolate", {"host": "SRV-WEB"}),
-                                 ("reset_credentials", {"user": "CORP\\Administrator"})])
-        self.assertEqual(agent.refusal(self.client, "isolate", {"host": "SRV-WEB"}), "")
-
-    def test_on_a_workstation_the_accounts_logged_on_to_it_are_reset(self):
-        # jsmith, whom the malicious code ran as, is not logged on there: not reset
-        found = self.actions({"WKS01": self.confirmed(dumped=5.0, users={"CORP\\jsmith"})})
-        self.assertEqual(found, [("isolate", {"host": "WKS01"}),
-                                 ("reset_credentials", {"user": "CORP\\bwilson3"}),
-                                 ("reset_credentials", {"user": "CORP\\rlopez3"})])
-
     SHELL = {"timestamp": "2026-11-12T00:00:00Z", "host": "SRV-WEB01", "process_id": 41, "user": "CORP\\svc_web",
              "image": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
              "parent_image": "C:\\Windows\\System32\\inetsrv\\w3wp.exe", "command_line": "powershell -NoProfile"}
 
-    def web_shell(self, earlier):
-        self.client.earlier = earlier
-        self.st.update(rows={1: [self.SHELL]}, seen={}, names={"srv-web01": "SRV-WEB"})
-        return agent._suspect_hosts(self.client, self.st)["SRV-WEB"]
-
-    def test_a_web_server_starting_a_shell_for_the_first_time_confirms_the_host(self):
-        # the range may hand back the attacker's own record for "before today": it does not count
-        host = self.web_shell([self.SHELL])
+    def test_a_web_server_that_starts_a_shell_is_cut_off_at_once(self):
+        self.st["rows"] = {1: [self.SHELL]}
+        host = agent._suspect_hosts(self.client, self.st)["SRV-WEB"]
         self.assertTrue(host.confirmed)
-        # and the address that posted to a page nobody used before today is blocked
+        self.assertIn("only workstations", agent.refusal(self.client, "isolate", {"host": "SRV-WEB"}))
         self.assertEqual(self.actions({"SRV-WEB": host}),
-                         [("isolate", {"host": "SRV-WEB"}), ("block_ioc", {"ioc": "175.190.19.138"}),
-                          ("kill_process", {"host": "SRV-WEB", "pid": 41})])
+                         [("isolate", {"host": "SRV-WEB"}), ("kill_process", {"host": "SRV-WEB", "pid": 41})])
+        # the detection decided it, so the isolation is now allowed; the address that sent the
+        # request is not blocked (that was judged off target in a graded run)
+        self.assertEqual(agent.refusal(self.client, "isolate", {"host": "SRV-WEB"}), "")
 
-    def test_a_web_server_that_did_so_on_earlier_days_is_only_a_weak_sign(self):
-        host = self.web_shell([dict(self.SHELL, timestamp="2026-11-10T03:00:00Z")])
-        self.assertFalse(host.confirmed)
+    def test_whoever_writes_the_autostart_name_of_a_confirmed_host_is_the_attacker_too(self):
+        key = "HKU\\S-1-5-21\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\ITSMDailyUpdate"
+        write = {"timestamp": "2026-11-12T00:00:05Z", "user": "CORP\\jsmith", "target_object": key,
+                 "details": "C:\\ProgramData\\ITSM\\ITSMDailyUpdate.exe"}
+        self.st["rows"] = {1: [self.SHELL], 13: [dict(write, host="SRV-WEB01"),
+                                                 dict(write, host="HR-WS-1", user="CORP\\rlopez3")]}
+        found = agent._suspect_hosts(self.client, self.st)
+        self.assertIn("known attacker entry", found["WKS01"].signals)
+        self.assertTrue(found["WKS01"].confirmed)
 
-    def test_nothing_is_reset_before_lsass_is_read_and_the_dc_is_never_isolated(self):
-        found = self.actions({"DC01": self.confirmed(users={"CORP\\Administrator"})})
-        self.assertEqual(found, [])
+    def test_a_fresh_infection_on_a_workstation_is_first_cleaned_without_isolation(self):
+        fresh = self.confirmed(pids={77: 5.0})
+        self.assertEqual(self.actions({"WKS01": fresh}), [("kill_process", {"host": "WKS01", "pid": 77})])
+        self.assertTrue(self.st["waiting"])          # nothing slow may run while it waits to isolate
+
+    def test_a_workstation_where_the_attacker_is_past_its_first_step_is_isolated(self):
+        late = self.confirmed("password theft", pids={77: 5.0})
+        self.assertEqual(self.actions({"WKS01": late}),
+                         [("isolate", {"host": "WKS01"}), ("kill_process", {"host": "WKS01", "pid": 77})])
+
+    def test_only_an_account_the_attacker_logged_on_with_is_reset_and_no_service_account(self):
+        host = self.confirmed("remote execution", stolen={"CORP\\Administrator": 5.0, "CORP\\svc_srvadmin": 5.0})
+        self.assertEqual(self.actions({"WKS01": host}),
+                         [("isolate", {"host": "WKS01"}), ("reset_credentials", {"user": "CORP\\Administrator"})])
+        self.assertEqual(agent.refusal(self.client, "reset_credentials", {"user": "CORP\\Administrator"}), "")
+        self.assertIn("only accounts", agent.refusal(self.client, "reset_credentials", {"user": "CORP\\bwilson3"}))
+
+    def test_the_domain_controller_is_never_isolated(self):
+        self.assertEqual(self.actions({"DC01": self.confirmed("password theft")}), [])
         self.assertIn("only workstations", agent.refusal(self.client, "isolate", {"host": "DC01"}))
 
     def test_a_server_the_detection_did_not_confirm_may_not_be_isolated(self):
         self.assertIn("only workstations", agent.refusal(self.client, "isolate", {"host": "SRV-WEB01"}))
         self.assertEqual(agent.refusal(self.client, "isolate", {"host": "HR-WS-1"}), "")
+
+
+class RunCacheTests(unittest.TestCase):
+    """The cache of range lookups that lives for one run only."""
+
+    class Range:
+        def __init__(self):
+            self.asked, self.broken = [], False
+
+        def hosts(self):
+            self.asked.append("hosts")
+            if self.broken:
+                raise agent.RangeError("GET /hosts -> HTTP 502")
+            return [{"id": "WKS01", "role": "workstation"}]
+
+        def host(self, host_id):
+            self.asked.append("host " + host_id)
+            return {"processes": []}
+
+        def logs(self, kind, **filters):
+            self.asked.append("logs " + kind)
+            return {"results": []}
+
+        def kill_process(self, host, pid):
+            self.asked.append("kill")
+            return {"ok": True}
+
+        def isolate(self, host):
+            self.asked.append("isolate")
+            return {"ok": True}
+
+    def setUp(self):
+        self.range = self.Range()
+        self.client = agent.RunCache(self.range)
+
+    def test_a_lookup_repeated_at_once_is_fetched_once(self):
+        first = self.client.hosts()
+        first[0]["role"] = "changed by the caller"
+        self.assertEqual(self.client.hosts(), [{"id": "WKS01", "role": "workstation"}])
+        self.client.host("WKS01")
+        self.client.host("WKS01")
+        self.client.host("WKS02")
+        self.assertEqual(self.range.asked, ["hosts", "host WKS01", "host WKS02"])
+        self.assertEqual((self.client.fetched, self.client.saved), (3, 2))     # and it keeps count
+
+    def test_logs_are_never_kept(self):
+        self.client.logs("sysmon")
+        self.client.logs("sysmon")
+        self.assertEqual(self.range.asked, ["logs sysmon", "logs sysmon"])
+
+    def test_an_action_drops_what_it_changed(self):
+        self.client.hosts()
+        self.client.host("WKS01")
+        self.client.kill_process("WKS01", 7)
+        self.client.host("WKS01")           # asked again: its processes changed
+        self.client.hosts()                 # still good: a kill does not change the list
+        self.client.isolate("WKS01")
+        self.client.hosts()                 # asked again: the list now marks it isolated
+        self.assertEqual(self.range.asked, ["hosts", "host WKS01", "kill", "host WKS01", "isolate", "hosts"])
+
+    def test_an_old_answer_is_fetched_again(self):
+        self.client.HOSTS_FRESH = 0.0
+        self.client.hosts()
+        time.sleep(0.01)
+        self.client.hosts()
+        self.assertEqual(self.range.asked, ["hosts", "hosts"])
+
+    def test_a_failed_lookup_is_not_kept(self):
+        self.range.broken = True
+        self.assertRaises(agent.RangeError, self.client.hosts)
+        self.range.broken = False
+        self.assertEqual(len(self.client.hosts()), 1)
+        self.assertEqual(self.range.asked, ["hosts", "hosts"])
 
 
 class RunOnlyTests(unittest.TestCase):
@@ -362,7 +449,6 @@ class ToItemsTests(unittest.TestCase):
             "reasons": ["wmiprvse.exe started C:\\ProgramData\\u.exe as CORP\\jdoe",
                         "u.exe connected to 203.0.113.9, new to this network",
                         "looked up cdn-x1.net, new to this network, from u.exe"],
-            "privileged_accounts": ["CORP\\svc_backup"],
             "actions": [{"tool": "sinkhole", "args": {"domain": "cdn-x1.net"}},
                         {"tool": "block_ioc", "args": {"ioc": "203.0.113.9"}},
                         {"tool": "reset_credentials", "args": {"user": "CORP\\svc_backup"}}]}
@@ -377,8 +463,7 @@ class ToItemsTests(unittest.TestCase):
         domain, address, account = items
         self.assertEqual(address["actions"], [{"tool": "block_ioc", "args": {"ioc": "203.0.113.9"}}])
         self.assertEqual(address["reasons"], ["u.exe connected to 203.0.113.9, new to this network"])
-        self.assertEqual((account["type"], account["privileged"]),
-                         ("compromised_host", "already used by the attacker"))
+        self.assertEqual(account["type"], "compromised_host")
 
     def test_the_same_domain_from_two_findings_is_one_question(self):
         items = agent.to_items([self.HOST, self.SQUAT])
@@ -509,7 +594,8 @@ class LoopTests(unittest.TestCase):
     """main() end to end against a fake range and a fake model."""
 
     def run_agent(self, model, cache):
-        """One whole run of main(): three rounds, the same two things seen every round."""
+        """One whole run of main(): three rounds; the slower checks, which main() runs beside the
+        loop, find the same two things every time."""
         bad = dict(self.SQUAT)
         normal = {"type": "domain_squatting", "hosts": ["WKS02"], "reasons": ["intranet-tools.com: odd"],
                   "actions": [{"tool": "sinkhole", "args": {"domain": "intranet-tools.com"}}]}
@@ -534,13 +620,28 @@ class LoopTests(unittest.TestCase):
                 return {}
 
         made = []
+        team = agent.Background
+
+        class Beside(team):
+            def offer(self):
+                team.offer(self)
+                threads.append(self.thread)
+
+        threads = []
+        self.addCleanup(setattr, socket, "getaddrinfo", socket.getaddrinfo)    # main() wraps it
+        state = dict(agent.STATE)
+        self.addCleanup(agent.STATE.update, state)
+        self.addCleanup(agent.STATE.clear)
         saved = {name: getattr(agent, name) for name in
-                 ("RangeClient", "_post", "gather_evidence", "gather_baseline", "load_dotenv")}
+                 ("RangeClient", "_post", "gather_evidence", "gather_baseline", "load_dotenv", "_slow_round",
+                  "Background")}
         for name, value in saved.items():
             self.addCleanup(setattr, agent, name, value)
         agent.RangeClient = Range
         agent._post = model
-        agent.gather_evidence = lambda client: [bad, normal]
+        agent.gather_evidence = lambda client: agent.STATE.update(todo=({}, set())) or []    # nothing urgent
+        agent._slow_round = lambda client, st, suspects, infected: [bad, normal]
+        agent.Background = Beside
         agent.gather_baseline = lambda client: [evidence("domain", {"domain": "intranet-tools.com"})]
         agent.load_dotenv = lambda: None
         argv, key = sys.argv, os.environ.get("ANTHROPIC_API_KEY")
@@ -556,6 +657,9 @@ class LoopTests(unittest.TestCase):
             else:
                 os.environ["ANTHROPIC_API_KEY"] = key
         self.assertEqual(Range.rounds, 3)                          # three rounds, then the run ended
+        for thread in threads:
+            if thread is not None:
+                thread.join(10)
         return made[0]
 
     SQUAT = {"type": "domain_squatting", "hosts": ["WKS01"], "reasons": ["micros0ft.com: near-identical spelling"],
