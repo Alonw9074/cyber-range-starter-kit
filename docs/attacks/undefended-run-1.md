@@ -120,7 +120,7 @@ order: one host every 2 minutes of log time, or about 3 seconds of real time.
 
 **Sources.** `U1` to `U4` are the four runs of 2026-12-23 that we started without an agent; the run above is
 `U1`. `A1` to `A8` are earlier recordings. References such as `U3 482052` give the run and the log record
-`_id`. All steps are in [`attack-facts-12-runs.txt`](attack-facts-12-runs.txt).
+`_id`. All steps are in [`attack-facts.txt`](attack-facts.txt).
 
 **Limits.** Only U1 and U3 are known to have run to the end with no defender actions. Another
 agent, most likely a teammate's, stopped U2 and U4, and several `A` runs were defended too, which can change the attacker's path. The raw

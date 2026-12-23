@@ -1,15 +1,15 @@
 # 🦹 What the attacker can do
 
-> A capability summary from **12 recorded attacks** on the range. It covers only what we saw in the logs.
+> A capability summary from **16 recorded attacks** on the range. It covers only what we saw in the logs.
 > For the step-by-step timeline and the full playbook, see [`undefended-run-1.md`](undefended-run-1.md).
 
 ## In one minute
 
-- It gets in through **a booby-trapped Office document** (7 runs) or **a hacked web server** (5 runs).
+- It gets in through **a booby-trapped Office document** (10 runs) or **a hacked web server** (6 runs).
 - It can go from break-in to **owning the domain controller in about 20 seconds** of real time.
 - It can **encrypt all 31 machines** in about two minutes if nobody stops it.
 - It hides behind trusted Windows programs, real cloud services and changing program names.
-- It **comes back** if only part of it is removed.
+- It **comes back** if only part of it is removed, but **gives up at once** if its first machine is cleaned or cut off in time.
 
 ```mermaid
 flowchart LR
@@ -25,10 +25,11 @@ flowchart LR
 
 ## Sources
 
-`U1` to `U4` are the 2026-12-23 runs we started without an agent; `A1` to `A8` are earlier recordings. A reference
+`U1` to `U4` are the 2026-12-23 runs we started without an agent; `A1` to `A8` are earlier recordings.
+`L1` to `L3` are live runs of our agent on 2026-12-23, and `O1` is a run by another agent that day. A reference
 like `U3 482206` means run and log record `_id`. U1 records are in
 [`undefended-run-1-evidence.jsonl`](undefended-run-1-evidence.jsonl), a few with long fields left out. The
-others are in [`attack-facts-12-runs.txt`](attack-facts-12-runs.txt). Times are log time (UTC) unless marked "real".
+others are in [`attack-facts.txt`](attack-facts.txt). Times are log time (UTC) unless marked "real".
 
 Technique numbers are our own mapping to [MITRE ATT&CK](https://attack.mitre.org/).
 
@@ -48,9 +49,17 @@ Technique numbers are our own mapping to [MITRE ATT&CK](https://attack.mitre.org
 | 10 | **Push changes to every machine** | Creates a group policy and links it to the whole domain | `U1 482098`, `U1 482099`, 09:09:23 | T1484.001 |
 | 11 | **Encrypt files** | The policy runs `encrypt.ps1`; files become `.LOCKED` and a ransom note appears | `U1 482177`, `U1 482178`, 10:06:53 | T1486 |
 
-**It may also try to steal files.** Two web server break-ins started with commands that gather documents:
-one packs up `C:\Users\Operations` (`A8 482332`), the other collects `.docx`, `.xlsx` and `.pdf` files and
-copies them to a network share (`U4 482292`). We saw the commands, but no proof that any files left the network.
+**It may also try to steal files.** Four break-ins started with a command that
+gathers documents and sends them to a network share:
+
+| Run | Command | Source |
+|---|---|---|
+| A8, web server | Packs up `C:\Users\Operations` | `A8 482332` |
+| U4, web server | Copies `.docx`, `.xlsx` and `.pdf` files from `C:\Users\Exec` | `U4 482292` |
+| L3, web server | Packs `C:\Users\Exec` into `\\svc-stage01\sync$\exec.zip` | `L3 482347`, 00:00:00 |
+| O1, Excel | Packs `C:\Users\Finance` into `\\ops-stage03\sync$\finance.zip` | `O1 481914`, 00:00:00 |
+
+We saw the commands, but no proof that any files left the network.
 
 ## How it hides
 
@@ -61,6 +70,17 @@ copies them to a network share (`U4 482292`). We saw the commands, but no proof 
 | **Works inside Windows programs** | PowerShell starts a fake `svchost.exe` or `WerFault.exe`, which reads the passwords | `U1 481964`, `U4 482312` |
 | **Uses trusted cloud services** | Downloads from Google, Microsoft, GitHub or jsDelivr addresses | `U1 481886` |
 | **Uses a decoy** | The scheduled task points at a legitimate-looking program | `U1 481888` |
+
+## Whose passwords it steals
+
+**It steals the passwords of whoever is logged on to the machine.** The team member working on `first_try_with_db`
+noticed this first, and our data agrees:
+
+- **SRV-WEB is the jackpot.** `Administrator`, `svc_appadmin` and `svc_mgmtadmin` are logged on there (`L3`). That fits
+  how it can jump from the web server straight to the domain controller, and the 3 stolen passwords in U1.
+- **An ordinary workstation gives less.** In O1 it got 3: the accounts `svossen` and `mkumar2`, plus the server admin
+  account `svc_printadmin`. The 8-point penalty matches two users and one server admin.
+- **A reset afterwards does not win the points back.** In O1 two of the three were reset, and all three still counted.
 
 ## How fast it is
 
@@ -82,13 +102,26 @@ Real seconds since the attack started, from the two runs with no defender at all
 - **A password reset alone does not stop it.** In A6 it returned as `CORP\Administrator` after that password was
   reset (`A6 483020`).
 
+## What stops it
+
+Each of these ended the attack before any password was stolen:
+
+| Run | Way in | What our agent did | Score | Run length |
+|---|---|---|---:|---:|
+| L1 | Word on WKS06 | Killed the script, removed the Run key; **no isolation** | 99.7 | 13 s |
+| L2 | Excel on WKS20 | Killed the script, removed the Run key; **no isolation** | 99.8 | 11 s |
+| L3 | **Web server** | **Isolated SRV-WEB** and killed the PowerShell it started | 99.9 | 8 s |
+
+Speed is what counts. In O1 another agent took the same steps one attacker step later: 3 passwords were already gone,
+and it scored 88.
+
 ## Its weak spots
 
-1. **It repeats itself.** All 12 runs used the same download path and the same ancient browser name,
+1. **It repeats itself.** All 15 runs that got as far as the download used the same path and the same ancient browser name,
    `Mozilla/4.0 (compatible; MSIE 7.0)`. Our normal logs contain neither.
 2. **It reuses one autostart name** on every machine within a run.
 3. **Its first step is loud.** On normal days a web server never starts PowerShell.
-4. **It depends on its first machine.** It ran its administrator searches from there in all 12 runs. In U4, another
+4. **It depends on its first machine.** It ran its administrator searches from there in all 13 runs that got that far. In U4, another
    agent isolated that machine early and nothing was encrypted.
 
 ## What we have not seen
@@ -96,6 +129,14 @@ Real seconds since the attack started, from the two runs with no defender at all
 - Any way in other than Office documents and the web server.
 - Attacks on backups, or deleting of logs. We did not search for these in every run before the raw logs were lost.
 - Proof that stolen files left the network.
+
+## Small changes to expect
+
+- **The page it attacks varies:** `/api/v1/attach`, `/app/api/import` and now `/tools/report/gen` (`L3 482344`).
+- **It does not always start at midnight.** L1 began at 00:02:00 (`L1 481859`). When it does, its first records carry
+  the exact second the day starts, so a search for "before today" must end one second earlier or it includes them.
+- **On a workstation its first outside connection goes to its own server**, such as `45.9.250.167`
+  (`L2 481721`), at the same second as the break-in and under `svchost.exe`.
 
 *The range changes its names, addresses and timing on every reset, and may add new techniques. Treat this as what
 the attacker has shown so far, not as its limits.*
