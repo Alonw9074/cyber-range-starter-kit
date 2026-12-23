@@ -26,6 +26,10 @@ This branch is `first_try` (the detection in `starter_kit/skeleton_agent.py`) me
 | `attack` | the attack and the account | this run only |
 | `account` | the account the attacker created | this run only |
 
+- An item the cache already knows to be malicious runs its suggested actions at once, with
+  no model call (`act_on_known`, switch `AUTO_ACT`). This also holds for a verdict saved by
+  an earlier run. Items judged only suspicious, and items where an action failed, still go
+  to the model. **This step was pushed without being run or tested.**
 - first_try's limits on actions are kept: never `shutdown_all`, `isolate` only a workstation.
 - The system prompt is first_try's, with the verdict step added.
 

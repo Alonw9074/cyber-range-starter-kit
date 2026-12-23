@@ -74,6 +74,7 @@ DEFAULT_CACHE_DB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "jud
 CLEAR_THRESHOLD = 0.8   # a benign verdict at least this sure becomes a clearance
 ACT_THRESHOLD = 0.7     # a non-benign verdict at least this sure is "known bad"
 MAX_ATTEMPTS = 2        # times an item is sent to the model without getting a verdict
+AUTO_ACT = True         # known-malicious items run their suggested actions with no model call
 MAX_NEW_PER_CALL = 12   # new items judged in one model call; the rest wait a round
 BAD_LABELS = ("malicious", "suspicious")
 LABELS = ("benign",) + BAD_LABELS
@@ -1203,17 +1204,59 @@ def decide_anthropic(key, model, plan, client, say, store, rounds=4):
         store.note_unjudged(item)
 
 
-def decide_round(store, items, decide, say=print):
+def act_on_known(store, plan, client, say=print):
+    """Deal with the known-bad items that need no model: the ones already judged MALICIOUS
+    that carry suggested actions. Their actions are run now, the sightings are settled, and
+    they move from ``plan["known_bad"]`` to ``plan["acted"]``.
+
+    Left for the model, as before: items judged only suspicious, items with no suggested
+    action, and items where an action failed (the model sees the item and may try again).
+    An action the guard refuses (isolating a server) is skipped, not retried."""
+    left, acted = [], []
+    for item in plan["known_bad"]:
+        actions = item.get("actions") or []
+        if item["known_verdict"]["label"] != "malicious" or not actions:
+            left.append(item)
+            continue
+        failed = False
+        for action in actions:
+            name, args = action.get("tool"), action.get("args") or {}
+            why = refusal(client, name, args)
+            if why:
+                say(f"  [blocked] {name} {json.dumps(args)}: {why}")
+                continue
+            result = run_tool(client, name, args, say, store)
+            if isinstance(result, dict) and "error" in result:
+                say(f"  [cache] {name} {json.dumps(args)} failed: {result['error']}")
+                failed = True
+        if failed:
+            left.append(item)
+        else:
+            store.mark_handled(item, "acted")
+            acted.append(item)
+    plan["known_bad"] = left
+    plan["acted"] = plan.get("acted", []) + acted
+    return len(acted)
+
+
+def decide_round(store, items, decide, say=print, act=None):
     """One round of the cache: resolve ``items``, pay for what the cache could not answer,
     then resolve again whatever was waiting on those answers. Returns the plans it made
     (one, or two when sightings were waiting). A failed model call is reported, not raised:
-    the evidence is simply offered again next round."""
+    the evidence is simply offered again next round.
+
+    ``act(plan)``, when given, runs first on each plan and may take items out of its
+    "known_bad" list (see ``act_on_known``); the model is called only for what is left."""
     plans = [store.resolve(items)]
     try:
+        if act is not None:
+            act(plans[0])
         if plans[0]["new"] or plans[0]["known_bad"]:
             decide(plans[0])
             if plans[0]["waiting"]:
                 plans.append(store.resolve(plans[0]["waiting"]))
+                if act is not None:
+                    act(plans[1])
                 if plans[1]["new"] or plans[1]["known_bad"]:
                     decide(plans[1])
     except (OSError, ValueError) as e:      # model unreachable / bad reply
@@ -1283,13 +1326,14 @@ def main():
 
     store = begin(args.cache_db)
     decide = lambda plan: decide_anthropic(anth, args.model, plan, client, print, store)
+    act = (lambda plan: act_on_known(store, plan, client, print)) if AUTO_ACT else None
 
     n = 0
     while args.iterations == 0 or n < args.iterations:
         n += 1
         try:
             ev = gather_evidence(client)
-            plan = decide_round(store, ev, decide)[0]   # the cache answers first
+            plan = decide_round(store, ev, decide, act=act)[0]   # the cache answers first
             if plan["new"] or plan["known_bad"]:        # the model was only paid for these
                 # report cumulative AI cost so the range can show it on the score modal + report
                 try:
@@ -1301,6 +1345,7 @@ def main():
             print(f"round {n}: live {s['live_score']}/{s['max_live_score']} "
                   f"(availability now {s['availability_now']})  evidence: {len(ev)} item(s) — "
                   f"{len(plan['new'])} new, {len(plan['known_bad'])} known bad, "
+                  f"{len(plan.get('acted', []))} acted on without the model, "
                   f"{plan['cleared']} cleared, {plan['skipped']} already handled")
             # Stop once the RUN is over -- for ANY reason: attacker won, OR you evicted/contained
             # it, OR it gave up (stalled). /score only reveals `attacker_won` (it deliberately
