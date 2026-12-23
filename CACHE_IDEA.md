@@ -1,0 +1,90 @@
+# test_db_idea — a judgment cache for the defender agent
+
+An experiment: take the cleared store and blacklist from the Investigator tool and put them
+inside the hackathon agent, so the model is only asked about activity it has not judged yet.
+
+Everything is in `agent.py` (the starter-kit skeleton plus the cache). It is still one file,
+standard library only (`sqlite3`), and parses as Python 3.9.
+
+## How it works
+
+Each round the detection returns evidence items. Before anything reaches the model, the
+cache sorts them:
+
+| What the cache knows about the item | What happens | Model cost |
+|---|---|---|
+| This exact sighting was already dealt with | skipped | none |
+| Same activity was judged bad (confidence ≥ 0.7) | sent as KNOWN BAD, to be acted on, not re-judged | small |
+| Same activity is cleared (baseline, or judged benign ≥ 0.8) | dropped | none |
+| Nothing | sent as NEW; the model's verdict is stored | full |
+
+"Same activity" means the same identity: the kind of thing plus the fields that define it
+(for a process: image, command line, parent image), with host, pid and time left out. So a
+tool judged on one workstation is not paid for again on the next.
+
+The database has four tables: `clearances`, `blacklist`, `sightings` (what was already
+handled, and where) and `actions` (what was already sent to the range, so the same block or
+kill is never sent twice).
+
+## What comes from Investigator, and what is different
+
+Kept: one judgment per identity, reused everywhere; clearance only when the model is sure;
+a later judgment replaces an earlier one; a non-benign verdict ends a clearance.
+
+Different:
+
+- **Lives for one run.** Every `reset()` builds a new world, and the final uses hidden
+  seeds, so nothing learned in one run may be trusted in the next. The default is an
+  in-memory database. `--cache-db FILE` only helps an agent that restarts mid-run.
+- **The baseline fills it for free.** `gather_baseline()` (empty for now) returns what was
+  normal on the days before the attack; each item becomes a clearance without a model call.
+  This is where most of the saving should come from.
+- **Known bad still reaches the model**, because a new sighting needs a new action (kill
+  this pid on this host). It arrives already judged.
+- **It also remembers actions**, which Investigator never took.
+
+## What is not done
+
+- `gather_evidence()` and `gather_baseline()` are still empty: there is no detection yet,
+  so the agent takes no action on a real range. The cache has only been tested offline.
+- No measurement of how many model calls it saves on a real run.
+
+## Try it
+
+```
+python -m unittest test_agent_cache -v
+python -m fake_run.run
+python agent.py --api <range url> --token <token>
+```
+
+The tests use a fake range and a fake model; they contact nothing.
+
+## The fake run
+
+```
+python -m fake_run.snapshot <range url>     # once: read-only copy of the logs
+python -m fake_run.run                      # writes fake_run/report.html
+```
+
+`fake_run.snapshot` copies part of a range's logs into `fake_run/snapshot/` (GET requests
+only; the folder is kept out of git). `fake_run.run` replays that copy to `agent.py` in the
+range's own record layout, round by round, and writes a page that follows the data from log
+records to the questions that reached the judge.
+
+What is real: the logs and `agent.py`. What is not:
+
+- The attack. The copied live day of the example range held nothing the baseline had not
+  seen, so `fake_run/world.py` injects one (34 records, marked for the report only).
+- The judge. No model is called: a script gives verdicts that were written by hand.
+- The detection: every activity seen on the live day counts as evidence.
+
+On the example range (3 baseline days, live day to 03:24), the run found:
+
+- All 583 sightings from the range's own live-day records were cleared by the baseline.
+- Naming matters: on the third baseline day 97 of 973 activities were new by exact text,
+  5 of 874 once user and server names were masked.
+- 8 of 26 injected sightings were cleared as baseline, 4 of them PsExec and administrator
+  logons on workstations, where the baseline has neither. The identity leaves out the
+  computer, so "first time on this computer" needs its own check.
+- With so little left after the baseline, the verdict memory saves few tokens (an estimated
+  31K against 33K input tokens): the fixed text per request is most of the cost.
