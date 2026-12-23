@@ -158,9 +158,9 @@ def refusal(client, name, args):
         host = next((h for h in list(STATE.get("hosts", {}).values()) or client.hosts()
                      if target in (str(h["id"]).lower(), str(h.get("hostname")).lower())), {})
         # a server only when the detection code itself decided to, see _cut_off()
-        if host.get("role") != "workstation" and not (
+        if not (ISOLATE_WORKSTATIONS and host.get("role") == "workstation") and not (
                 (_is_server(host) or STATE.get("dc_cut")) and host["id"] in STATE.get("cut", ())):
-            return f"only workstations may be isolated (role: {host.get('role')})"
+            return f"only a server the detection code chose may be isolated (role: {host.get('role')})"
     return ""
 
 
@@ -259,6 +259,10 @@ RESET_WAIT = 10
 DC_LAST_RESORT = os.environ.get("DC_LAST_RESORT") == "1"
 REWRITE_AFTER = 60          # log seconds: anything the attacker does later than this is a new step
 CHAIN_WINDOW = 300          # seconds between a document's script and the autostart entry it writes
+# Team decision, from branch cache_only: a workstation is cleaned and never isolated, neither by the
+# detection nor by the model, not even while encryption spreads. True brings workstation isolation back.
+ISOLATE_WORKSTATIONS = False
+
 # Signs that the attacker is past its first step: too late to wait, isolate at once.
 LATE_SIGNS = {"second stage", "password theft", "unknown program started a script", "masquerading",
               "remote execution", "implant spawned shell", "task created", "lsass read",
@@ -1073,7 +1077,7 @@ def _last_resort(st, hosts, suspects):
 
 
 def _rollout(client, st, offered, suspects):
-    """Once encryption is really running, cut off every machine it has not reached yet.
+    """Once encryption is really running, cut off every server it has not reached yet (workstations: see ISOLATE_WORKSTATIONS).
 
     It hits one host at a time, the domain controller first, then the servers, then the workstations,
     so each clean machine isolated early is one saved. Servers go first: they are next in line and
@@ -1096,7 +1100,7 @@ def _rollout(client, st, offered, suspects):
         why = "machines are running a script pushed by group policy"
     else:
         return []
-    spare = [h for h in hosts if (h.get("role") == "workstation" or _is_server(h))
+    spare = [h for h in hosts if (_is_server(h) or (ISOLATE_WORKSTATIONS and h.get("role") == "workstation"))
              and not h.get("encrypted") and not h.get("isolated")]
     spare.sort(key=lambda h: not _is_server(h))
     st["cut"] |= {h["id"] for h in spare if _is_server(h)}      # lets refusal() accept them
@@ -1143,12 +1147,12 @@ def _may_wait(st, host_id, host, suspects):
 def _cut_off(st, host_id, host, suspects):
     """Should this confirmed host be isolated now?
 
-    Workstations: yes, once waiting is over. Servers cost more, so only where the attacker broke in
+    Workstations: only with ISOLATE_WORKSTATIONS, once waiting is over. Servers cost more, so only where the attacker broke in
     or works from; one it merely reached is cleaned. The domain controller never: that takes the
     whole company offline.
     """
     info = st["hosts"].get(host_id, {})
-    if info.get("role") != "workstation" and not _is_server(info):
+    if not _is_server(info) and not (ISOLATE_WORKSTATIONS and info.get("role") == "workstation"):
         return False
     if _is_server(info) and "remote execution" in host.signals and not BASE_SIGNS & set(host.signals):
         return False
