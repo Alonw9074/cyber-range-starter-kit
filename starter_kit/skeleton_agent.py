@@ -25,6 +25,7 @@ import os
 import pathlib
 import re
 import statistics
+import threading
 import time
 import urllib.request
 from collections import Counter, defaultdict
@@ -214,6 +215,11 @@ DROPPED_PROGRAM = re.compile(
     r"start-process\b[^;|]*?['\"]?([a-z]:\\+(?:programdata|users\\+public|users\\+[^\\'\"]+\\+appdata)"
     r"\\+[^'\"]+?\.exe)", re.I)
 ADMIN_PORTS = {"22", "135", "139", "445", "3389", "5985", "5986"}
+
+# A web or database server process does not start a shell here: when one does, it is a web shell.
+SERVER_APPS = {"w3wp.exe", "sqlservr.exe", "httpd.exe", "nginx.exe", "tomcat9.exe"}
+# The only programs that read lsass memory on normal days.
+NORMAL_LSASS_READERS = {"msmpeng.exe", "werfault.exe", "rundll32.exe"}
 
 BOOT_EVENTS = (12, 4608, 6005)
 BOOT_WINDOW = 300           # seconds after a boot that count as "at or near startup"
@@ -432,6 +438,7 @@ class Host:
         self.stolen = {}                # accounts used to get in from another host -> time
         self.dumped = 0.0               # time credentials were read from lsass
         self.certain = False            # one signal that never happens normally
+        self.since = 0.0                # earliest time of such a signal
         self.payloads = set()           # full paths of programs a malicious document started
 
     def add(self, kind, weight, reason):
@@ -470,6 +477,9 @@ def _suspect_hosts(client, st):
         key = ("scheduled_tasks" if r.get("task_name") else "autoruns", _norm(name))
         host.entries[key] = max(host.entries.get(key, 0), _seconds(r))
         host.users.add(r.get("user") or r.get("subject_user"))
+        written_path = str(r.get("details", "")).lower().strip('" ')
+        if _user_writable(written_path):
+            host.payloads.add(written_path)         # so the running implant is killed too
 
     # Programs those Run keys point at. Follows the implant wherever it is installed.
     implants = {str(r.get("details", "")).lower().strip('" ') for r in writes} - {""}
@@ -498,12 +508,18 @@ def _suspect_hosts(client, st):
                 hosts[host_id].pids[r["parent_process_id"]] = when
         if _base(parent) in ("wmiprvse.exe", "psexesvc.exe") and _user_writable(image):
             hosts[host_id].certain = bad = True
+            hosts[host_id].since = min(hosts[host_id].since or when, when)
+        if _base(parent) in SERVER_APPS and _base(image) in SCRIPT_HOSTS:
+            hosts[host_id].add("web shell", 4, f"{_base(parent)} started {_base(image)} as {r.get('user')}")
+            hosts[host_id].certain = bad = True
+            hosts[host_id].since = min(hosts[host_id].since or when, when)
         if _base(parent) in OFFICE:
             payload = DROPPED_PROGRAM.search(str(r.get("command_line", "")))
             if payload or _base(image) in NEVER_FROM_OFFICE:
                 what = payload.group(1) if payload else _base(image)
                 hosts[host_id].add("malicious document", 4, f"{_base(parent)} started {what}")
                 hosts[host_id].certain = bad = True
+                hosts[host_id].since = min(hosts[host_id].since or when, when)
                 if payload:
                     hosts[host_id].payloads.add(re.sub(r"\\+", r"\\", payload.group(1)).lower())
         calls_out = outside.get((r["host"], pid))
@@ -526,6 +542,10 @@ def _suspect_hosts(client, st):
             host = hosts[_host_id(st, r["host"])]
             host.add("lsass read", 1, f"{_base(r['source_image'])} read lsass memory")
             host.dumped = max(host.dumped, _seconds(r))
+            if _base(r.get("source_image")) not in NORMAL_LSASS_READERS \
+                    and str(r.get("granted_access", "")).lower() != "0x1000":
+                host.add("unusual lsass read", 3,
+                         f"{_base(r['source_image'])} read lsass memory, which it never normally does")
 
     # Discovery: one machine listing administrators across the network
     sweep = defaultdict(set)
@@ -859,6 +879,17 @@ def _rollout(client, st, offered):
              "actions": [dict(x, urgent=True) for x in actions]}]
 
 
+def _web_attackers(client, st, host_id):
+    name = st["hosts"][host_id].get("hostname")
+    found = set()
+    for r in client.logs("weblogs", host=name, since=st["live"], limit=500).get("results", []):
+        path = str(r.get("path", "")).lower()
+        if str(r.get("method")) == "POST" and _is_external(r.get("remote_ip")) \
+                and not _in_baseline(client, st, "weblogs", path):
+            found.add(r["remote_ip"])
+    return sorted(found)
+
+
 def _urgent(client, st, suspects, offered):
     """Evict every confirmed host. Certain and time-critical, so act_now() runs these directly."""
     items = []
@@ -887,9 +918,18 @@ def _urgent(client, st, suspects, offered):
                 st[("cleaned", host_id)] = dict(host.entries)
             actions += [("remove_persistence", {"host": host_id, "artifact_id": art}, when)
                         for art, when in st[("arts", host_id)]]
-        # Accounts the attacker has already used to get in here. Never on suspicion alone:
-        # a premature privileged reset is penalised twice.
-        actions += [("reset_credentials", {"user": u}, ONCE) for u in sorted(host.stolen)]
+        # The web shell's operator: an outside address posting to a page nobody used before today
+        if "web shell" in host.signals:
+            actions += [("block_ioc", {"ioc": ip}, ONCE) for ip in _web_attackers(client, st, host_id)]
+        # A server cannot be cut off, so once the attacker reads its memory every password held
+        # there is in their hands: reset them before they are used to move on
+        exposed = {}
+        if info.get("role") != "workstation" and host.since and host.dumped >= host.since:
+            held = client.host(host_id).get("logged_on_users", []) + sorted(host.users)
+            exposed = {_short(u): u for u in held if _is_person(u) and _short(u) != "krbtgt"}
+        exposed.update({_short(u): u for u in host.stolen})
+        actions += [("reset_credentials", {"user": "CORP\\" + str(u).split("\\")[-1]}, ONCE)
+                    for _, u in sorted(exposed.items())]
         actions = _pending(actions, offered)
         if actions:
             items.append({"type": "compromised_host", "host": host_id, "role": info.get("role"),
@@ -1077,20 +1117,27 @@ def main():
 
     last = None
     n = 0
+    asking = None               # the model call in progress, if any
+
+    def consult(ev, sig):
+        nonlocal last
+        try:
+            decide(ev)
+            last = sig          # only once the model has answered, so a failed call is retried
+            # report cumulative AI cost so the range can show it on the score modal + report
+            client.report_ai_usage(args.model, AI_USAGE["input_tokens"],
+                                   AI_USAGE["output_tokens"], AI_USAGE["calls"])
+        except Exception as e:
+            print(f"  (model call failed: {type(e).__name__}: {e})")
+
     while args.iterations == 0 or n < args.iterations:
         n += 1
         try:
             ev = act_now(client, gather_evidence(client), print)
             sig = json.dumps(ev, sort_keys=True)
-            if ev and sig != last:          # only pay for a decision on NEW evidence
-                decide(ev)
-                last = sig              # only once the model has answered, so a failed call is retried
-                # report cumulative AI cost so the range can show it on the score modal + report
-                try:
-                    client.report_ai_usage(args.model, AI_USAGE["input_tokens"],
-                                           AI_USAGE["output_tokens"], AI_USAGE["calls"])
-                except RangeError as e:
-                    print(f"  (AI-cost report failed: {e} — cost will show 'not reported')")
+            if ev and sig != last and not (asking and asking.is_alive()):
+                asking = threading.Thread(target=consult, args=(ev, sig), daemon=True)
+                asking.start()      # only pay for a decision on NEW evidence
             s = client.score()
             print(f"round {n}: live {s['live_score']}/{s['max_live_score']} "
                   f"(availability now {s['availability_now']})  evidence: {len(ev)} item(s)")
