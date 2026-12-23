@@ -480,7 +480,7 @@ class Host:
         self.users = set()              # accounts the malicious code ran as
         self.stolen = {}                # accounts used to get in from another host -> time
         self.certain = False            # one signal that never happens normally
-        self.payloads = set()           # full paths of programs a malicious document started
+        self.payloads = set()           # full paths of programs the attacker started or installed
 
     def add(self, kind, weight, reason):
         if weight > self.signals.get(kind, (0, ""))[0]:
@@ -518,6 +518,11 @@ def _suspect_hosts(client, st):
         key = ("scheduled_tasks" if r.get("task_name") else "autoruns", _norm(name))
         host.entries[key] = max(host.entries.get(key, 0), _seconds(r))
         host.users.add(r.get("user") or r.get("subject_user"))
+        # Kill the program the entry starts too, even if its own start was never logged. Not under
+        # Program Files: the attacker borrows paths there whose real program may be running.
+        program = str(r.get("details", "")).lower().strip('" ')
+        if _user_writable(program):
+            host.payloads.add(program)
 
     # Programs those Run keys point at. Follows the implant wherever it is installed.
     implants = {str(r.get("details", "")).lower().strip('" ') for r in writes} - {""}
@@ -1000,10 +1005,11 @@ def _urgent(client, st, suspects, offered):
         actions += [("kill_process", {"host": host_id, "pid": int(pid)}, when)
                     for pid, when in sorted(host.pids.items()) if pid]
         if host.payloads:
-            if st.get(("looked", host_id)) != host.payloads:
+            looked = (set(host.payloads), dict(host.entries))       # look again if an entry is rewritten
+            if st.get(("looked", host_id)) != looked:
                 st[("procs", host_id)] = [p["pid"] for p in client.host(host_id).get("processes", [])
                                           if "pid" in p and str(p.get("path", "")).lower() in host.payloads]
-                st[("looked", host_id)] = set(host.payloads)
+                st[("looked", host_id)] = looked
             actions += [("kill_process", {"host": host_id, "pid": int(pid)}, ONCE)
                         for pid in st[("procs", host_id)] if pid not in host.pids]
         if host.entries:
