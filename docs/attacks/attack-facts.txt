@@ -1,4 +1,4 @@
-# Attacker steps extracted from 22 recorded runs: record _id, log time, host, step. Long commands are cut off.
+# Attacker steps extracted from 23 recorded runs: record _id, log time, host, step. Long commands are cut off.
 
 ## A1 (1307 log records that day)
    481789 11-12T00:00:00 WKS00 START OUTLOOK.EXE -> C:\Windows\System32\odbcconf.exe | odbcconf.exe /a {REGSVR C:\ProgramData\Microsoft\Windows\WER\Temp\svcexec69.rsp} | CORP\jsmith
@@ -414,3 +414,11 @@
    sweep 0
    logged-on accounts on WKS01 after the run: bwilson, ngarcia
    scorecard: 0 passwords exposed; our actions: step 0 remove_persistence WKS01; step 0 kill_process WKS01
+
+## L10 (140 log records that day)
+   484943 11-12T00:00:00 SRV-WEB WEB 194.196.237.177 /cms/editor/file 200 Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/
+   484946 11-12T00:00:00 SRV-WEB START w3wp.exe -> powershell.exe | powershell -NoLogo -NoProfile -Command "Get-ADGroupMember 'Domain Admins' | ForEach-Object { Get-ADUser $_ -Properties LastLogonHost }" | CORP\svc_web pid 7184
+   484975 11-12T01:08:19 WKS14 TASK \User\BackupDocs C:\Windows\System32\robocopy.exe C:\Users\rlopez\Documents \\fileserver\backup$ CORP\rlopez
+   sweep 0
+   logged-on accounts on SRV-WEB after the run: svc_appadmin, Administrator, svc_sqladmin
+   scorecard: 0 passwords exposed; our actions: step 0 kill_process SRV-WEB; step 0 isolate SRV-WEB

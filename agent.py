@@ -1055,7 +1055,12 @@ def _may_wait(st, host_id, host, suspects):
     if not FAMILIAR_START & set(host.signals):
         return False            # caught late or in a form we do not know: isolating costs 2 points, a
                                 # breach 75
-    if not SURGICAL_GRACE or LATE_SIGNS & set(host.signals) \
+    late = LATE_SIGNS & set(host.signals)
+    if ("grace", host_id) in st:
+        # Cleaned before the download was seen. It followed the cleaning in all four live runs that
+        # ended without isolation. If the attacker is still there it writes or starts something.
+        late.discard("second stage")
+    if not SURGICAL_GRACE or late \
             or sum(h.confirmed for h in suspects.values()) != 1:
         return False
     if host.entries and not st.get(("arts", host_id)):
