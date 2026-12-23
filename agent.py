@@ -250,6 +250,9 @@ SURGICAL_GRACE = 10
 # Every infected machine fetched its second stage this way, in all 12 recorded attacks. Zeek logs the
 # request with a browser name that none of 45,000 normal requests used.
 STAGE2_AGENT = "MSIE 7.0"
+# Seconds between evicting the attacker and resetting the accounts it used. Runs we had already won
+# went on for up to 6.4 seconds after the eviction, so a shorter wait would not avoid the resets.
+RESET_WAIT = 10
 REWRITE_AFTER = 60          # log seconds: anything the attacker does later than this is a new step
 CHAIN_WINDOW = 300          # seconds between a document's script and the autostart entry it writes
 # Signs that the attacker is past its first step: too late to wait, isolate at once.
@@ -1158,8 +1161,12 @@ def _urgent(client, st, suspects, offered):
         # a premature privileged reset is penalised twice.
         # Server service accounts are left alone: the attacker used each one once and moved on, and
         # nearly every such reset was judged off target and cost points for the disruption.
+        # And only if evicting did not end the run: a reset evicts nobody, and in three practice runs
+        # every reset sent along with the eviction was judged off target (5.9 points for one admin).
+        now = time.time()
         actions += [("reset_credentials", {"user": u}, ONCE) for u in sorted(host.stolen)
-                    if not _short(u).startswith("svc")]
+                    if not _short(u).startswith("svc")
+                    and now - st.setdefault(("stolen", _short(u)), now) >= RESET_WAIT]
         actions = _pending(actions, offered)
         if actions:
             items.append({"type": "compromised_host", "host": host_id, "role": info.get("role"),
