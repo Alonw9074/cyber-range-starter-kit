@@ -94,8 +94,8 @@ order: one host every 2 minutes of log time, or about 3 seconds of real time.
 
 ## What this means for our agent
 
-- We replayed this log through the current `capit` development version (**not pushed yet**). It reacts
-  to the very first process record, [sysmon 481882], and isolates SRV-WEB once the scheduled task appears.
+- We replayed the attack through the current `capit` development version (**not pushed yet**). It
+  isolates SRV-WEB at the very first process record, [sysmon 481882].
 - A replay cannot show how the attacker would respond, so whether this ends the attack still needs a
   live run.
 - This is **one run**. Entry point, names, addresses and timing change with every reset: in earlier
@@ -111,3 +111,103 @@ order: one host every 2 minutes of log time, or about 3 seconds of real time.
 | Hosts encrypted | 31 of 31 |
 | Passwords exposed | 3 (penalty 14 points) |
 | Attacker model cost | $0.18 |
+
+---
+
+# 🧠 The attacker's playbook: what 12 recorded attacks show
+
+**Sources.** `U1` to `U4` are the four runs of 2026-12-23 that we started without an agent; the run above is
+`U1`. `A1` to `A8` are earlier recordings. References such as `U3 482052` give the run and the log record
+`_id`. All steps are in [`attack-facts-12-runs.txt`](attack-facts-12-runs.txt).
+
+**Limits.** Only U1 and U3 are known to have run to the end with no defender actions. Another
+agent, most likely a teammate's, stopped U2 and U4, and several `A` runs were defended too, which can change the attacker's path. The raw
+logs of all runs except the U1 evidence file were lost in a computer restart.
+
+## The runs
+
+| Run | Way in | Path | Break-in to DC (log time) | DC to encryption (log time) |
+|---|---|---|---:|---:|
+| A1 | Outlook → `odbcconf.exe` | WKS00 → WKS04 → SRV-FILE → DC01 | 12.8 h | 4.0 h |
+| A2 | Excel → PowerShell | WKS13 → WKS12 → SRV-FILE → DC01 | 17.0 h | 4.9 h |
+| A3 | Word → PowerShell | WKS05 → WKS12 → WKS13 → SRV-FILE → DC01 | 18.5 h | 3.2 h |
+| A4 | Word → `installutil.exe` | WKS15 → SRV-MGMT → DC01 | 8.4 h | 5.7 h |
+| A5 | Outlook → `regsvr32.exe` | WKS24 → SRV-FILE → DC01 | 9.6 h | not reached |
+| A6 | **Web server** → PowerShell | SRV-WEB → DC01 → four more servers → DC01 | **4.3 h** | not reached |
+| A7 | **Web server** → PowerShell | SRV-WEB → DC01 → SRV-SQL | **4.6 h** | not reached |
+| A8 | **Web server** → PowerShell | SRV-WEB → DC01 | **4.2 h** | 3.6 h |
+| **U1** | **Web server** → PowerShell | SRV-WEB → DC01 | **5.2 h** | 4.9 h |
+| U2 | Excel → PowerShell | WKS00 (stopped by another agent) | not reached | not reached |
+| **U3** | Word → `odbcconf.exe` | WKS14 → WKS21 → WKS05 → WKS13 → SRV-FILE → DC01 | 22.1 h | 3.4 h |
+| U4 | **Web server** → PowerShell | SRV-WEB (stopped by another agent) | not reached | not reached |
+
+## The two fully undefended runs, in real seconds
+
+| Step | U1: web server | U3: Word document |
+|---|---:|---:|
+| Break-in visible | 4.5 s | 6.6 s |
+| Domain controller taken | 25.0 s | 59.4 s |
+| First host encrypted | 33.9 s | 69.2 s |
+| All 31 hosts encrypted | 126.8 s | 158.6 s |
+| Passwords exposed | 3 | 6 |
+
+## The same recipe every time
+
+1. **Break in.** Either an Office program starts a script tool (7 runs), or `w3wp.exe` starts PowerShell
+   (5 runs). The first account was always `jsmith` on workstations and `svc_web` on the web server.
+2. **Download a second stage.** Always `/update/stage2.bin`, 1.0 to 2.8 hours of log time after the break-in.
+3. **Install autostart.** A Run key, a scheduled task, or both.
+4. **Steal passwords** from `lsass`.
+5. **List administrators** on all 31 hosts (`U1 481901`, `U3 482052`).
+6. **Move** to the next host over WMI, starting its program with `-svc` (`U3 482206`).
+7. **Repeat** steps 2 to 4 there until it holds `CORP\Administrator`.
+8. **On DC01:** create `CORP\svc_update`, make it an administrator, push a malicious group policy, encrypt.
+
+## What stays the same: good detection signs
+
+| Sign | Seen in | In our normal logs | Example |
+|---|---:|---|---|
+| Download of `/update/stage2.bin` with browser name `Mozilla/4.0 (compatible; MSIE 7.0)` | **12 of 12** | 0 of 45,631 web requests | `U3 482036` |
+| One autostart name reused on every host in a run, for Run keys and tasks | **12 of 12** | not measured | `U3 482033`, `U3 482765` |
+| `WmiPrvSE.exe` starts the implant with `-svc` | all 10 runs that spread | no person-run WMI starts found | `U3 482206` |
+| `svchost.exe` reads `lsass` | 7 of 12 | never; only `WerFault.exe`, `rundll32.exe` and `MsMpEng.exe` do | `U3 482050` |
+| `w3wp.exe` starts PowerShell | 5 of 5 web server break-ins | never | `U4 482292` |
+| Backdoor account named `svc_update` | 8 of the 10 runs that reached the DC | no accounts created | `U3 482865` |
+
+## What changes: do not match on these
+
+- **Program names and folders.** U3 used seven different programs, posing as Edge, Zoom, Google, Adobe,
+  Windows Update tools and even Microsoft Defender (`U3 482764`). Four of the seven sat in
+  `Program Files`, where real software lives.
+- **The download site.** Always a real service: `storage.googleapis.com`, `cdn.jsdelivr.net`,
+  `graph.microsoft.com`, `login.microsoftonline.com` or `raw.githubusercontent.com`.
+- **The launcher.** PowerShell, `odbcconf.exe`, `installutil.exe` or `regsvr32.exe`.
+- **Names, addresses and the outside IP** change with every reset.
+
+## How it hides
+
+- **It borrows Windows programs.** PowerShell starts a fake `svchost.exe` or `WerFault.exe`, which then
+  reads `lsass` (`U1 481964`, `U4 482312`). Reads by `WerFault.exe` also happen on clean machines, so that
+  version is hard to tell apart.
+- **Its first outside connection can appear under `svchost.exe`**, not under the document's script
+  (`U2 482169`, `U3 482032`).
+- **The dump file name varies:** `procmem.dmp`, `wer.dmp`, `lsass.dmp`, `dump64.dmp`, `diag.dmp`.
+- **The task points at a harmless-looking program**, while the Run key points at the real implant.
+
+## How it reacts to a defender
+
+- **Cleaning without cutting off the first host is not enough.** In A6 the agent cleaned DC01, but the
+  attacker still held SRV-WEB. It went through four more servers and came back to DC01 twice
+  (`A6 482284`, `A6 483020`, `A6 483242`).
+- **Resetting `CORP\Administrator` did not keep it out.** It returned with that same account.
+- **It used each server service account once** (`svc_sqladmin`, `svc_printadmin`, `svc_srvadmin`,
+  `svc_mgmtadmin` in A6), so resetting them afterwards gained nothing we could see.
+- **Isolating the first host early works.** In U4 another agent isolated SRV-WEB, removed its autostart
+  entries and reset passwords. Nothing was encrypted, and availability stayed at 20 out of 20.
+
+## Lessons for a defender
+
+1. **Web server break-in: isolate SRV-WEB at once.** There are about 20 seconds before the DC falls.
+2. **Workstation break-in: there is more time**, about 53 seconds in U3, but passwords leak at each stop.
+3. **Detect behaviour, not names.** The download signature and the parent process are the strongest signs.
+4. **Never rely on one sign.** The range can change any of these patterns, including the download signature.
