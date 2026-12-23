@@ -6,6 +6,7 @@ Two parts put together:
     logs, what it detects, and the urgent actions it takes itself (act_now). Two additions,
     marked "Added on this branch": a confirmed server other than the domain controller is
     isolated, and once lsass is read on a confirmed host the accounts that log on to it are reset.
+    Also: a web server process that starts a script host for the first time confirms its host.
   - the judgment cache: what is left for the model goes through a small SQLite database of the
     model's own verdicts first. An item it already judged is not sent again, an item it judged
     malicious has its action run at once, and the verdicts on domains and addresses are saved
@@ -495,6 +496,10 @@ ISOLATE_SERVERS = True      # a confirmed server that is not the domain controll
 MAX_SERVERS = 2             # servers one run may isolate, in case the rule misfires
 RESET_EXPOSED = True        # lsass read on a confirmed host: reset the accounts that log on to it
 MAX_EXPOSED = 6             # accounts reset for one host that way, at most
+WEB_SHELL = True            # a web server process starting a script host for the first time ever
+WEB_SERVERS = {"w3wp.exe", "sqlservr.exe", "httpd.exe", "nginx.exe", "php-cgi.exe", "tomcat9.exe"}
+# From branch merged_v2: the only programs that read lsass memory on normal days.
+NORMAL_LSASS_READERS = {"msmpeng.exe", "werfault.exe", "rundll32.exe"}
 EVICTING = set()            # ids of servers the detection itself confirmed; only these may be isolated
 
 
@@ -760,7 +765,7 @@ def _known_accounts(client, st):
     """Accounts that logged on to the domain before the attack."""
     if st["tgt"] is None:
         st["tgt"] = {_short(r.get("target_user")) for r in
-                     _fetch(client, "eventlog", event_id=4768, until=st["live"])}
+                     _fetch(client, "eventlog", event_id=4768, until=st["live"]) if _before_live(st, r)}
     return st["tgt"]
 
 
@@ -771,8 +776,25 @@ def _in_baseline(client, st, kind, text):
     """
     if (kind, text) not in st["seen"]:
         found = client.logs(kind, contains=text, until=st["live"], limit=50).get("results", [])
-        st["seen"][(kind, text)] = any(str(v).lower() == text for r in found for v in r.values())
+        st["seen"][(kind, text)] = any(str(v).lower() == text for r in found if _before_live(st, r)
+                                       for v in r.values())
     return st["seen"][(kind, text)]
+
+
+def _before_live(st, record):
+    """The attacker's first record is stamped at the very first second of the live day, and a
+    question that ends at that second may return it. It is not part of the earlier days."""
+    return str(record.get("timestamp", "")) < st["live"]
+
+
+def _web_shell_before(client, st, parent):
+    """Did this web server process ever start a script host before the live day? Asked once."""
+    if ("webshell", parent) not in st["seen"]:
+        st["seen"][("webshell", parent)] = any(
+            _before_live(st, r) and _base(r.get("parent_image")) == parent
+            and _base(r.get("image")) in SCRIPT_HOSTS
+            for r in _fetch(client, "sysmon", event_id=1, contains=parent, until=st["live"]))
+    return st["seen"][("webshell", parent)]
 
 
 # -- 1. autostart persistence, and the other signs that confirm a host -------------------
@@ -835,6 +857,9 @@ def _suspect_hosts(client, st):
         key = ("scheduled_tasks" if r.get("task_name") else "autoruns", _norm(name))
         host.entries[key] = max(host.entries.get(key, 0), _seconds(r))
         host.users.add(r.get("user") or r.get("subject_user"))
+        written_path = str(r.get("details", "")).lower().strip('" ')
+        if _user_writable(written_path):            # from branch merged_v2
+            host.payloads.add(written_path)         # so the running implant is killed too
 
     # Programs those Run keys point at. Follows the implant wherever it is installed.
     implants = {str(r.get("details", "")).lower().strip('" ') for r in writes} - {""}
@@ -863,6 +888,15 @@ def _suspect_hosts(client, st):
                 hosts[host_id].pids[r["parent_process_id"]] = when
         if _base(parent) in ("wmiprvse.exe", "psexesvc.exe") and _user_writable(image):
             hosts[host_id].certain = bad = True
+        # Added on this branch. On a server foothold this was the attacker's first step, two
+        # steps before it read lsass: a web shell. Certain only where it never happened before.
+        if WEB_SHELL and _base(parent) in WEB_SERVERS and _base(image) in SCRIPT_HOSTS:
+            new = not _web_shell_before(client, st, _base(parent))
+            hosts[host_id].add("web shell", 4 if new else 1,
+                               f"{_base(parent)} started {_base(image)} as {r.get('user')}"
+                               + (", which it never did before today" if new else ""))
+            if new:
+                hosts[host_id].certain = bad = True
         if _base(parent) in OFFICE:
             payload = DROPPED_PROGRAM.search(str(r.get("command_line", "")))
             if payload or _base(image) in NEVER_FROM_OFFICE:
@@ -891,6 +925,10 @@ def _suspect_hosts(client, st):
             host = hosts[_host_id(st, r["host"])]
             host.add("lsass read", 1, f"{_base(r['source_image'])} read lsass memory")
             host.dumped = max(host.dumped, _seconds(r))
+            if _base(r.get("source_image")) not in NORMAL_LSASS_READERS \
+                    and str(r.get("granted_access", "")).lower() != "0x1000":     # from merged_v2
+                host.add("unusual lsass read", 3,
+                         f"{_base(r['source_image'])} read lsass memory, which it never normally does")
 
     # Discovery: one machine listing administrators across the network
     sweep = defaultdict(set)
@@ -1224,31 +1262,52 @@ def _rollout(client, st, offered):
              "actions": [dict(x, urgent=True) for x in actions]}]
 
 
-def _exposed(client, st, host_id, host):
-    """Accounts whose password was in memory on this host when lsass was read: the ones the
-    malicious code ran as and the ones that logged on to it today. On a server, also the ones
-    that log on to it every day (admin and service accounts keep sessions there).
+def _is_service(account):
+    return _short(account).startswith("svc")
 
-    Not on a workstation: in a live run the five accounts that had logged on to the foothold
-    workstation on earlier days were all marked off-target; only its own user was exposed."""
-    if st["hosts"].get(host_id, {}).get("role") != "workstation" and ("exposed", host_id) not in st:
-        name = st["hosts"].get(host_id, {}).get("hostname") or host_id
+
+def _exposed(client, st, host_id, host):
+    """Accounts whose password was in memory on this host when lsass was read: the ones logged
+    on to it, which the range lists in the host's details (as branch merged_v2 does).
+
+    Why this list, from three live runs and a teammate's undefended one:
+    - the points charged for exposed passwords matched the number of logged-on accounts each
+      time, and not the accounts found in logon records: of six reset that way on a
+      workstation, five were marked off-target.
+    - no service accounts. The account a web shell ran as and one with service logons were
+      both marked off-target, and a service-account reset costs points by itself. The attacker
+      moved on as CORP\\Administrator every time; resetting that was marked effective.
+    - not the account the malicious code ran as, unless it is also logged on: on a workstation
+      the two logged-on accounts were marked effective and the one the code ran as off-target.
+    """
+    if ("held", host_id) not in st:
         try:
-            before = client.logs("eventlog", event_id=4624, host=name, until=st["live"],
-                                 limit=2000).get("results", [])
+            st[("held", host_id)] = list(client.host(host_id).get("logged_on_users") or [])
         except RangeError:
-            before = []                 # asked again next round
-        else:
-            st[("exposed", host_id)] = Counter(r.get("target_user") for r in before)
-    seen = Counter(st.get(("exposed", host_id), {}))
-    for r in st["rows"].get(4624, []):
-        if _host_id(st, r["host"]) == host_id and _seconds(r) <= host.dumped:
-            seen[r.get("target_user")] += 1
+            return []                   # asked again next round
+    known = sorted(host.users) + sorted(host.stolen) \
+        + [r.get("target_user") for r in st["rows"].get(4624, [])[:50]]
+    domain = next((str(u).split("\\")[0] for u in known if "\\" in str(u)), "CORP")
     accounts = {}
-    for user in list(host.users) + [u for u, _ in seen.most_common()]:
-        if _is_person(user) and _short(user) != "krbtgt":
-            accounts.setdefault(_short(user), user)
+    for user in st[("held", host_id)]:
+        if _is_person(user) and _short(user) != "krbtgt" and not _is_service(user):
+            accounts.setdefault(_short(user), user if "\\" in str(user) else domain + "\\" + str(user))
     return list(accounts.values())[:MAX_EXPOSED]
+
+
+def _web_attackers(client, st, host_id):
+    """From branch merged_v2: the web shell's operator, an outside address posting to a page
+    nobody used before today. Asked once per host."""
+    if ("webip", host_id) not in st:
+        name = st["hosts"][host_id].get("hostname")
+        found = set()
+        for r in client.logs("weblogs", host=name, since=st["live"], limit=500).get("results", []):
+            path = str(r.get("path", "")).lower()
+            if str(r.get("method")) == "POST" and _is_external(r.get("remote_ip")) \
+                    and not _in_baseline(client, st, "weblogs", path):
+                found.add(r["remote_ip"])
+        st[("webip", host_id)] = sorted(found)
+    return st[("webip", host_id)]
 
 
 def _urgent(client, st, suspects, offered):
@@ -1268,6 +1327,8 @@ def _urgent(client, st, suspects, offered):
                 and (str(host_id).lower() in EVICTING or len(EVICTING) < MAX_SERVERS):
             EVICTING.add(str(host_id).lower())                          # lets refusal() pass it
             actions.append(("isolate", {"host": host_id}, ONCE))
+        if "web shell" in host.signals:         # free of availability cost, and shuts the way back in
+            actions += [("block_ioc", {"ioc": ip}, ONCE) for ip in _web_attackers(client, st, host_id)]
         if RESET_EXPOSED and host.dumped:       # before the stolen passwords are used elsewhere
             actions += [("reset_credentials", {"user": u}, ONCE)
                         for u in _exposed(client, st, host_id, host)]

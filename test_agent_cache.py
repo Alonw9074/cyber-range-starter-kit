@@ -252,13 +252,16 @@ class ServerFootholdTests(unittest.TestCase):
         def hosts(self):
             return ServerFootholdTests.HOSTS
 
+        earlier = []
+        POST = {"timestamp": "2026-11-12T00:00:00Z", "host": "SRV-WEB01", "method": "POST",
+                "path": "/api/v1/attach", "remote_ip": "175.190.19.138"}
+
         def host(self, host_id):
-            return {}
+            return {"logged_on_users": {"SRV-WEB": ["svc_appadmin", "Administrator"],
+                                        "WKS01": ["bwilson3", "rlopez3"]}.get(host_id, [])}
 
         def logs(self, kind, **filters):
-            self.asked = filters
-            return {"results": [{"target_user": "CORP\\Administrator"}] * 3
-                    + [{"target_user": "CORP\\svc_backup"}, {"target_user": "SRV-WEB01$"}]}
+            return {"results": [self.POST] if kind == "weblogs" else self.earlier}
 
     def setUp(self):
         for name in ("DONE", "TRIGGERS", "EVICTING"):
@@ -283,18 +286,39 @@ class ServerFootholdTests(unittest.TestCase):
 
     def test_a_confirmed_server_is_isolated_and_the_accounts_it_exposed_are_reset(self):
         found = self.actions({"SRV-WEB": self.confirmed(dumped=5.0, users={"CORP\\svc_web"})})
+        # the account logged on to it, and not the service accounts
         self.assertEqual(found, [("isolate", {"host": "SRV-WEB"}),
-                                 ("reset_credentials", {"user": "CORP\\svc_web"}),
-                                 ("reset_credentials", {"user": "CORP\\Administrator"}),
-                                 ("reset_credentials", {"user": "CORP\\svc_backup"})])
-        self.assertEqual(self.client.asked["host"], "SRV-WEB01")
+                                 ("reset_credentials", {"user": "CORP\\Administrator"})])
         self.assertEqual(agent.refusal(self.client, "isolate", {"host": "SRV-WEB"}), "")
 
-    def test_on_a_workstation_only_the_account_the_code_ran_as_is_reset(self):
-        found = self.actions({"WKS01": self.confirmed(dumped=5.0, users={"CORP\\bwilson3"})})
+    def test_on_a_workstation_the_accounts_logged_on_to_it_are_reset(self):
+        # jsmith, whom the malicious code ran as, is not logged on there: not reset
+        found = self.actions({"WKS01": self.confirmed(dumped=5.0, users={"CORP\\jsmith"})})
         self.assertEqual(found, [("isolate", {"host": "WKS01"}),
-                                 ("reset_credentials", {"user": "CORP\\bwilson3"})])
-        self.assertFalse(hasattr(self.client, "asked"))            # earlier days are not read
+                                 ("reset_credentials", {"user": "CORP\\bwilson3"}),
+                                 ("reset_credentials", {"user": "CORP\\rlopez3"})])
+
+    SHELL = {"timestamp": "2026-11-12T00:00:00Z", "host": "SRV-WEB01", "process_id": 41, "user": "CORP\\svc_web",
+             "image": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+             "parent_image": "C:\\Windows\\System32\\inetsrv\\w3wp.exe", "command_line": "powershell -NoProfile"}
+
+    def web_shell(self, earlier):
+        self.client.earlier = earlier
+        self.st.update(rows={1: [self.SHELL]}, seen={}, names={"srv-web01": "SRV-WEB"})
+        return agent._suspect_hosts(self.client, self.st)["SRV-WEB"]
+
+    def test_a_web_server_starting_a_shell_for_the_first_time_confirms_the_host(self):
+        # the range may hand back the attacker's own record for "before today": it does not count
+        host = self.web_shell([self.SHELL])
+        self.assertTrue(host.confirmed)
+        # and the address that posted to a page nobody used before today is blocked
+        self.assertEqual(self.actions({"SRV-WEB": host}),
+                         [("isolate", {"host": "SRV-WEB"}), ("block_ioc", {"ioc": "175.190.19.138"}),
+                          ("kill_process", {"host": "SRV-WEB", "pid": 41})])
+
+    def test_a_web_server_that_did_so_on_earlier_days_is_only_a_weak_sign(self):
+        host = self.web_shell([dict(self.SHELL, timestamp="2026-11-10T03:00:00Z")])
+        self.assertFalse(host.confirmed)
 
     def test_nothing_is_reset_before_lsass_is_read_and_the_dc_is_never_isolated(self):
         found = self.actions({"DC01": self.confirmed(users={"CORP\\Administrator"})})
