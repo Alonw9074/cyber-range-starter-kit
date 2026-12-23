@@ -1,11 +1,11 @@
 # 🦹 What the attacker can do
 
-> A capability summary from **23 recorded attacks** on the range. It covers only what we saw in the logs.
+> A capability summary from **26 recorded attacks** on the range. It covers only what we saw in the logs.
 > For the step-by-step timeline and the full playbook, see [`undefended-run-1.md`](undefended-run-1.md).
 
 ## In one minute
 
-- It gets in through **a booby-trapped Office document** (13 runs) or **a hacked web server** (10 runs).
+- It gets in through **a booby-trapped Office document** (16 runs) or **a hacked web server** (10 runs).
 - It can go from break-in to **owning the domain controller in about 20 seconds** of real time.
 - It can **encrypt all 31 machines** in about two minutes if nobody stops it.
 - It hides behind trusted Windows programs, real cloud services and changing program names.
@@ -26,7 +26,7 @@ flowchart LR
 ## Sources
 
 `U1` to `U4` are the 2026-12-23 runs we started without an agent; `A1` to `A8` are earlier recordings.
-`L1` to `L10` are live runs of our agent on 2026-12-23, and `O1` is a run by another agent that day. A reference
+`L1` to `L13` are live runs of our agent on 2026-12-23, and `O1` is a run by another agent that day. A reference
 like `U3 482206` means run and log record `_id`. U1 records are in
 [`undefended-run-1-evidence.jsonl`](undefended-run-1-evidence.jsonl), a few with long fields left out. The
 others are in [`attack-facts.txt`](attack-facts.txt). Times are log time (UTC) unless marked "real".
@@ -123,20 +123,34 @@ Every run but L4 ended before any password was stolen:
 | L9 | Outlook on WKS01 | Killed the script, removed the Run key; **no isolation** | 99.8 | 12 s |
 | L10 | **Web server** | **Isolated SRV-WEB** and killed the PowerShell it started | 99.7 | 9 s |
 
+**Practice runs with a head start.** Here our agent was started late on purpose, to see how a partial breach plays out:
+
+| Run | Attacker had reached | Passwords lost | Result | Score |
+|---|---|---:|---|---:|
+| L11 | A second workstation, 25.5 s in | 4 | Evicted | 81.9 |
+| L12 | Two more workstations and SRV-FILE, 43.9 s in | 8 | Evicted | 64.6 |
+| L13 | WKS00, SRV-WEB and DC01, 53.2 s in | 6 | **Breached**, 5 hosts encrypted | 25.1 |
+
+- **Once DC01 is taken, only seconds are left.** In L13 the policy that spreads the ransomware was linked
+  (`L13 485615`) within seconds of our agent's start. It cleaned all four machines, but the script still ran (`L13 485704`).
+- **Servers are encrypted before workstations:** DC01, then SRV-FILE, SRV-SQL, SRV-PRINT and SRV-MGMT
+  (`L13 485757`, `L13 485809`, `L13 485863`, `L13 485928`). SRV-WEB was spared because we had isolated it.
+- **Stolen passwords are the main cost of a late eviction:** 8 points in L11 and the maximum of 25 in L12.
+
 **L4 shows what happens when cleaning comes late.** The attacker wrote its Run key again and added a scheduled task in
 its next step (`L4 481993`, `L4 481994`, 03:19:50). It then read `lsass` (`L4 482007`, 04:08:44) and got 2 passwords.
 Our agent had stalled twice for about 5 seconds on lost network name lookups, which has since been fixed.
 
 **Blocking the attacker's address does not help.** In O2, a web server attack defended by another agent, isolating
 SRV-WEB and killing the process were judged effective, but blocking `141.164.66.152` was judged off target. It cost 1.8
-points of precision (score 97.5). We have only the scorecard of that run, so it is not counted in the 23 attacks.
+points of precision (score 97.5). We have only the scorecard of that run, so it is not counted in the 26 attacks.
 
 Speed is what counts. In O1 another agent took the same steps one attacker step later: 3 passwords were already gone,
 and it scored 88.
 
 ## Its weak spots
 
-1. **It repeats itself.** All 19 runs that got as far as the download used the same path and the same ancient browser name,
+1. **It repeats itself.** All 22 runs that got as far as the download used the same path and the same ancient browser name,
    `Mozilla/4.0 (compatible; MSIE 7.0)`. Our normal logs contain neither.
 2. **It reuses one autostart name** on every machine within a run.
 3. **Its first step is loud.** On normal days a web server never starts PowerShell.

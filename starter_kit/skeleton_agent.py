@@ -624,12 +624,14 @@ def _suspect_hosts(client, st):
         name, starter = _base(image), _base(parent)
         if starter and (name in SCRIPT_HOSTS or name in SYSTEM_PROGRAMS):
             if starter not in EVERYDAY_PARENTS:
-                if not _ever(client, st, 1, parent, parent_image=starter):
+                # on a machine already known to be infected there is nothing left to look up
+                if hosts[host_id].certain or not _ever(client, st, 1, parent, parent_image=starter):
                     hosts[host_id].add("unknown program started a script", 4,
                                        f"{starter}, which never started a program before today, started {name}")
                     hosts[host_id].certain = bad = True
             elif name in SCRIPT_HOSTS and starter not in OFFICE and (starter, name) not in EVERYDAY_PAIRS \
-                    and not _ever(client, st, 1, image, parent_image=starter, image=name):
+                    and (hosts[host_id].certain
+                         or not _ever(client, st, 1, image, parent_image=starter, image=name)):
                 hosts[host_id].add("new way to start a script", 3,
                                    f"{starter} started {name} for the first time")
                 bad = True
@@ -1016,10 +1018,12 @@ def _note(st, text):
 
 
 def _rollout(client, st, offered):
-    """Once encryption is really running, cut off every workstation it has not reached yet.
+    """Once encryption is really running, cut off every machine it has not reached yet.
 
-    It hits one host at a time, so each clean machine isolated early is one saved. Isolating
-    clean machines is expensive, so a prepared group policy alone is not enough: a host must be
+    It hits one host at a time, the domain controller first, then the servers, then the workstations,
+    so each clean machine isolated early is one saved. Servers go first: they are next in line and
+    count double. A practice run lost four servers because only workstations were isolated.
+    The domain controller itself stays online. Isolating clean machines is expensive, so a prepared group policy alone is not enough: a host must be
     encrypted, or a machine must be running a SYSVOL script on a day a group policy was changed.
     """
     hosts = client.hosts()
@@ -1032,9 +1036,11 @@ def _rollout(client, st, offered):
         why = "machines are running a script pushed by group policy"
     else:
         return []
-    actions = _pending([("isolate", {"host": h["id"]}, ONCE) for h in hosts
-                        if h.get("role") == "workstation"
-                        and not h.get("encrypted") and not h.get("isolated")], offered)
+    spare = [h for h in hosts if (h.get("role") == "workstation" or _is_server(h))
+             and not h.get("encrypted") and not h.get("isolated")]
+    spare.sort(key=lambda h: not _is_server(h))
+    st["cut"] |= {h["id"] for h in spare if _is_server(h)}      # lets refusal() accept them
+    actions = _pending([("isolate", {"host": h["id"]}, ONCE) for h in spare], offered)
     if not actions:
         return []
     return [{"type": "ransomware_rollout", "reasons": [why],
