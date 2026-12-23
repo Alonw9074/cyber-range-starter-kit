@@ -206,6 +206,15 @@ SCRIPT_HOSTS = {"powershell.exe", "pwsh.exe", "cmd.exe", "wscript.exe", "cscript
                 "msiexec.exe"}
 USER_WRITABLE = ("\\programdata\\", "\\appdata\\", "\\temp\\", "\\users\\public\\", "\\perflogs\\")
 
+# Office apps here start scripts and DLLs all day, so "Office started something" proves nothing.
+# These two never happen on a normal day, so either one is enough on its own.
+NEVER_FROM_OFFICE = {"installutil.exe", "msbuild.exe", "regsvcs.exe", "regasm.exe", "odbcconf.exe",
+                     "cmstp.exe"}
+DROPPED_PROGRAM = re.compile(
+    r"start-process\b[^;|]*?['\"]?([a-z]:\\+(?:programdata|users\\+public|users\\+[^\\'\"]+\\+appdata)"
+    r"\\+[^'\"]+?\.exe)", re.I)
+ADMIN_PORTS = {"22", "135", "139", "445", "3389", "5985", "5986"}
+
 BOOT_EVENTS = (12, 4608, 6005)
 BOOT_WINDOW = 300           # seconds after a boot that count as "at or near startup"
 FEW_HOSTS = 4               # an autostart entry written on this many hosts or fewer is unusual
@@ -219,13 +228,13 @@ ENUM_HOSTS = 5              # one machine listing admins on this many hosts at o
 # What to read. "Trigger" events are rare and are re-read as soon as their count changes; the
 # rest are noisy and re-read at most every NOISY_EVERY seconds, or at once after a trigger.
 WANTED = {
-    "sysmon": {1: "noisy", 3: "noisy", 10: "noisy", 12: "trigger", 13: "trigger", 22: "noisy"},
-    "eventlog": {4608: "trigger", 4624: "noisy", 4698: "trigger", 4720: "trigger", 4732: "trigger",
+    "sysmon": {1: "trigger", 3: "noisy", 10: "noisy", 12: "trigger", 13: "trigger", 22: "noisy"},
+    "eventlog": {4608: "trigger", 4624: "noisy", 4698: "trigger", 4720: "trigger", 4728: "trigger", 4732: "trigger",
                  4768: "trigger", 4769: "noisy", 4776: "trigger", 4799: "trigger",
                  5136: "trigger", 5137: "trigger", 6005: "trigger"},
 }
 NOISY_EVERY = 10
-QUIET_TRIGGERS = (4698, 4768)     # also logged for normal activity: read, but do not refresh the rest
+QUIET_TRIGGERS = (1, 4698, 4768)  # also logged for normal activity: read, but do not refresh the rest
 
 STATE = {}                  # cache for this run, see _state()
 TRIGGERS = {}               # action -> time of the newest event that justifies it
@@ -422,6 +431,8 @@ class Host:
         self.users = set()              # accounts the malicious code ran as
         self.stolen = {}                # accounts used to get in from another host -> time
         self.dumped = 0.0               # time credentials were read from lsass
+        self.certain = False            # one signal that never happens normally
+        self.payloads = set()           # full paths of programs a malicious document started
 
     def add(self, kind, weight, reason):
         if weight > self.signals.get(kind, (0, ""))[0]:
@@ -429,7 +440,8 @@ class Host:
 
     @property
     def confirmed(self):
-        return len(self.signals) >= 2 and sum(w for w, _ in self.signals.values()) >= CONFIRM_SCORE
+        return self.certain or (len(self.signals) >= 2
+                                and sum(w for w, _ in self.signals.values()) >= CONFIRM_SCORE)
 
 
 def _suspect_hosts(client, st):
@@ -484,13 +496,23 @@ def _suspect_hosts(client, st):
             bad = True
             if r.get("parent_process_id"):
                 hosts[host_id].pids[r["parent_process_id"]] = when
+        if _base(parent) in ("wmiprvse.exe", "psexesvc.exe") and _user_writable(image):
+            hosts[host_id].certain = bad = True
+        if _base(parent) in OFFICE:
+            payload = DROPPED_PROGRAM.search(str(r.get("command_line", "")))
+            if payload or _base(image) in NEVER_FROM_OFFICE:
+                what = payload.group(1) if payload else _base(image)
+                hosts[host_id].add("malicious document", 4, f"{_base(parent)} started {what}")
+                hosts[host_id].certain = bad = True
+                if payload:
+                    hosts[host_id].payloads.add(re.sub(r"\\+", r"\\", payload.group(1)).lower())
         calls_out = outside.get((r["host"], pid))
         if _base(parent) in OFFICE and (calls_out or _base(image) in SCRIPT_HOSTS):
             # scripts are common in the baseline, so weak unless the same process also calls out
             hosts[host_id].add("office spawned script", 3 if calls_out else 1,
                                f"{_base(parent)} started {_base(image)}"
                                + (f", which connected to {calls_out}" if calls_out else ""))
-            bad = bool(calls_out)
+            bad = bad or bool(calls_out)
         if _user_writable(image) and any(0 <= when - b <= BOOT_WINDOW for b in boots[host_id]):
             hosts[host_id].add("started at boot", 2, f"{image} started just after boot")
             bad = True
@@ -514,6 +536,18 @@ def _suspect_hosts(client, st):
             hosts[_host_id(st, ip)].add("group enumeration", 3,
                                         f"listed group members on {len(targets)} hosts")
 
+    # Spreading: workstations do not open admin connections to other workstations
+    peers = defaultdict(set)
+    for r in rows.get(3, []):
+        source, target = _host_id(st, r["host"]), _host_id(st, r.get("destination_ip"))
+        if source and target and source != target and str(r.get("destination_port")) in ADMIN_PORTS \
+                and all(st["hosts"][h].get("role") == "workstation" for h in (source, target)):
+            peers[source].add(target)
+    for source, targets in peers.items():
+        if len(targets) >= 2:
+            hosts[source].add("spreading", 2,
+                              f"admin connections to other workstations: {', '.join(sorted(targets))}")
+
     # Lateral movement: the account that logged on just as an implant was started remotely
     for r in rows.get(4624, []):
         host_id, source = _host_id(st, r["host"]), _host_id(st, r.get("ip_address"))
@@ -536,8 +570,9 @@ def _domain_attacks(client, st, suspects):
     def add(attack, account, source, why, actions=()):
         found.append({"attack": attack, "account": account, "source": source, "why": why,
                       "actions": list(actions)})
-        # relay and MiTM are report-only: clients behind another machine look the same
-        if source and attack not in ("mitm_suspected", "ntlm_relay"):
+        # Report-only: clients behind another machine look like relay or MiTM, and logon tickets are
+        # logged so rarely here that a missing one says nothing about a golden ticket
+        if source and attack not in ("mitm_suspected", "ntlm_relay", "golden_ticket"):
             suspects[source].add(attack, 2, f"{attack}: {why}")
 
     # Kerberoasting: RC4 service tickets, which this AES-only domain never issues normally
@@ -595,13 +630,6 @@ def _domain_attacks(client, st, suspects):
 
     # Directory changes that hand over the domain. Trusted only with a compromised host behind them.
     if any(h.confirmed for h in list(suspects.values())):
-        for r in rows.get(4732, []):
-            created = [c for c in rows.get(4720, [])
-                       if _short(c.get("target_user")) == _short(r.get("member"))]
-            if created and "admin" in str(r.get("group", "")).lower():
-                add("backdoor_account", r["member"], _host_id(st, r["host"]),
-                    f"new account added to {r['group']} by {r.get('subject_user')}",
-                    [("disable_account", {"user": r["member"]}, _seconds(r))])
         for r in rows.get(5137, []):
             if "grouppolicy" in str(r.get("object_class", "")).lower():
                 add("malicious_gpo", r.get("subject_user", ""), _host_id(st, r["host"]),
@@ -846,6 +874,13 @@ def _urgent(client, st, suspects, offered):
             actions.append(("isolate", {"host": host_id}, ONCE))        # cuts the attacker off now
         actions += [("kill_process", {"host": host_id, "pid": int(pid)}, when)
                     for pid, when in sorted(host.pids.items()) if pid]
+        if host.payloads:
+            if st.get(("looked", host_id)) != host.payloads:
+                st[("procs", host_id)] = [p["pid"] for p in client.host(host_id).get("processes", [])
+                                          if "pid" in p and str(p.get("path", "")).lower() in host.payloads]
+                st[("looked", host_id)] = set(host.payloads)
+            actions += [("kill_process", {"host": host_id, "pid": int(pid)}, ONCE)
+                        for pid in st[("procs", host_id)] if pid not in host.pids]
         if host.entries:
             if st.get(("cleaned", host_id)) != host.entries:
                 st[("arts", host_id)] = _artifacts(client, host_id, host.entries)
@@ -860,6 +895,18 @@ def _urgent(client, st, suspects, offered):
             items.append({"type": "compromised_host", "host": host_id, "role": info.get("role"),
                           "reasons": sorted(reason for _, reason in host.signals.values()),
                           "actions": [dict(x, urgent=True) for x in actions]})
+
+    # An account created today and put in an admin group is the attacker's: disabling it is free
+    rows = st["rows"]
+    created = {_short(r.get("target_user")) for r in rows.get(4720, [])}
+    for r in rows.get(4728, []) + rows.get(4732, []):
+        member = r.get("member")
+        if _short(member) in created and "admin" in str(r.get("group", "")).lower():
+            actions = _pending([("disable_account", {"user": member}, _seconds(r))], offered)
+            if actions:
+                items.append({"type": "backdoor_account", "account": member,
+                              "reasons": [f"new account {member} added to {r.get('group')}"],
+                              "actions": [dict(x, urgent=True) for x in actions]})
     return items
 
 
@@ -911,6 +958,7 @@ def gather_evidence(client):
     offered = set()                     # one action is never listed twice in the same evidence
     urgent = _rollout(client, st, offered) + _urgent(client, st, suspects, offered)
     if urgent:
+        _ransomware_warnings(st)
         return urgent
     attacks = _domain_attacks(client, st, suspects)
     _ransomware_warnings(st)
@@ -953,7 +1001,7 @@ def gather_evidence(client):
     for a in attacks:
         source_ok = a["source"] in suspects and suspects[a["source"]].confirmed
         actions = list(a["actions"])
-        if a["attack"] in ("kerberoasting", "golden_ticket", "silver_ticket") \
+        if a["attack"] in ("kerberoasting", "silver_ticket") \
                 and source_ok and _is_person(a["account"]) and not _is_privileged(a["account"]):
             actions.append(("reset_credentials", {"user": a["account"]}, ONCE))
         actions = _pending(actions, offered)
