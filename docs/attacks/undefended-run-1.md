@@ -3,6 +3,8 @@
 > **No agent was running.** We let the attacker finish to see everything it does.
 > Range reset on 2026-12-23. Final score **0.0 / 100**, outcome `breached`, **31 of 31 hosts encrypted**.
 
+> New here? Start with the capability summary: [`attacker-capabilities.md`](attacker-capabilities.md).
+
 ## The short version
 
 1. The attacker broke in through the **web server** (`SRV-WEB`), not through a phishing document.
