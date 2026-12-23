@@ -159,7 +159,7 @@ def refusal(client, name, args):
                      if target in (str(h["id"]).lower(), str(h.get("hostname")).lower())), {})
         # a server only when the detection code itself decided to, see _cut_off()
         if host.get("role") != "workstation" and not (
-                _is_server(host) and host["id"] in STATE.get("cut", ())):
+                (_is_server(host) or STATE.get("dc_cut")) and host["id"] in STATE.get("cut", ())):
             return f"only workstations may be isolated (role: {host.get('role')})"
     return ""
 
@@ -253,6 +253,10 @@ STAGE2_AGENT = "MSIE 7.0"
 # Seconds between evicting the attacker and resetting the accounts it used. Runs we had already won
 # went on for up to 6.4 seconds after the eviction, so a shorter wait would not avoid the resets.
 RESET_WAIT = 10
+# EXPERIMENT, off unless DC_LAST_RESORT=1 is set: once the attacker holds the domain controller and has
+# linked a group policy, isolate the domain controller instead of every other machine. Every run that
+# got that far was lost, with 25 to 37 points. Not yet known whether this scores better.
+DC_LAST_RESORT = os.environ.get("DC_LAST_RESORT") == "1"
 REWRITE_AFTER = 60          # log seconds: anything the attacker does later than this is a new step
 CHAIN_WINDOW = 300          # seconds between a document's script and the autostart entry it writes
 # Signs that the attacker is past its first step: too late to wait, isolate at once.
@@ -1024,6 +1028,20 @@ def _note(st, text):
         print("  [detect] " + text)
 
 
+def _last_resort(st, suspects, offered):
+    """See DC_LAST_RESORT. The policy link comes seconds before the first machine is encrypted."""
+    linked = any(str(r.get("attribute", "")).lower() == "gplink" for r in st["rows"].get(5136, []))
+    held = [h for h, v in suspects.items() if v.confirmed
+            and str(st["hosts"].get(h, {}).get("role")).lower() == "dc"]
+    if not (DC_LAST_RESORT and linked and held):
+        return []
+    st["cut"] |= set(held)              # lets refusal() accept them
+    st["dc_cut"] = True
+    actions = _pending([("isolate", {"host": h}, ONCE) for h in held], offered)
+    return [{"type": "ransomware_rollout", "reasons": ["the attacker linked a group policy from a "
+             "domain controller it holds"], "actions": [dict(x, urgent=True) for x in actions]}] if actions else []
+
+
 def _rollout(client, st, offered):
     """Once encryption is really running, cut off every machine it has not reached yet.
 
@@ -1035,6 +1053,8 @@ def _rollout(client, st, offered):
     """
     hosts = client.hosts()
     hit = [h["id"] for h in hosts if h.get("encrypted")]
+    if st.get("dc_cut") and all(str(h.get("role")).lower() == "dc" for h in hosts if h.get("encrypted")):
+        return []                       # the domain controller is cut off and nothing else was hit
     if hit:
         why = f"{len(hit)} host(s) already encrypted"
     elif (st["rows"].get(5136) or st["rows"].get(5137)) and any(
@@ -1240,7 +1260,7 @@ def gather_evidence(client):
                     for host_id, h in suspects.items() if not h.confirmed for entry in h.entries)
     st["unsure"] = any(not h.confirmed and any(w >= 2 for w, _ in h.signals.values()) for h in suspects.values())
     st["waiting"] = False
-    urgent = _rollout(client, st, offered) + _urgent(client, st, suspects, offered)
+    urgent = _last_resort(st, suspects, offered) + _rollout(client, st, offered) + _urgent(client, st, suspects, offered)
     if urgent:
         _ransomware_warnings(st)
         return urgent
