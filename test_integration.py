@@ -80,6 +80,27 @@ class IntegrationTests(unittest.TestCase):
             self.assertTrue((self.path / "scorecard.json").is_file())
             self.assertFalse(server.decisions)
 
+    def test_server_response_targets_only_the_matched_child_path(self):
+        with running_server() as server:
+            host = {"id": "WEB-01", "role": "webserver", "ip": "10.42.0.29",
+                    "hostname": "web-01.corp.example", "isolated": False, "encrypted": False}
+            server.hosts.append(host)
+            base = {"source": "sysmon", "event_id": 1, "host": host["id"], "user": "SYSTEM",
+                    "timestamp": server.day + "T10:00:00Z"}
+            server.events.extend([
+                dict(base, _id="script", process_id=817, parent_image="w3wp.exe",
+                     image="powershell.exe", command_line=r"Start-Process 'C:\ProgramData\fixture.exe'"),
+                dict(base, _id="match", process_id=818, parent_image="powershell.exe",
+                     image=r"C:\ProgramData\fixture.exe"),
+                dict(base, _id="other", process_id=819, parent_image="services.exe",
+                     image=r"C:\Program Files\fixture.exe"),
+            ])
+            client = agent.RunCache(RangeClient(server.url, token="demo"))
+            agent.act_now(client, agent.gather_evidence(client), lambda line: None)
+            stopped = {body["pid"] for path, body in server.actions
+                       if path == "/actions/kill_process" and body["host"] == host["id"]}
+            self.assertEqual(stopped, {817, 818})
+
     def test_rollout_prioritizes_servers_and_keeps_domain_controller_online(self):
         with running_server() as server:
             server.hosts = [

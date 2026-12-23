@@ -190,7 +190,8 @@ class MockRange(HTTPServer):
             for row in select(self.visible(), {"host": hid}):
                 event = row["source"], row.get("event_id")
                 if event == ("sysmon", 1):
-                    processes[row["process_id"]] = {"pid": row["process_id"], "image": row["image"]}
+                    processes[row["process_id"]] = {
+                        "pid": row["process_id"], "image": row["image"], "path": row["image"]}
                 elif event == ("sysmon", 3):
                     detail["connections"].append({"pid": row["process_id"],
                                                   "remote_addr": row["destination_ip"]})
