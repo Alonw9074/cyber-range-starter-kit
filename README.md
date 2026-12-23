@@ -1,4 +1,8 @@
-# Cyber Range — Starter Kit
+# Cyber Range — Integrated defender
+
+Start with [how the integrated agent makes decisions](INTEGRATION.md).
+Edit and submit the root [agent.py](agent.py). Run the offline demo below to
+exercise the full agent. The original starter remains available as a control.
 
 The public starter kit for the **AI-vs-AI Cyber Range**. Everything here is what you need to build
 and run a defender agent; the contest engine, scoring, and attacker live in the private repo.
@@ -6,7 +10,7 @@ and run a defender agent; the contest engine, scoring, and attacker live in the 
 - **[starter_kit/QUICKSTART.md](starter_kit/QUICKSTART.md)** — your first loop in 30 minutes.
 - **[starter_kit/README.md](starter_kit/README.md)** — the client API, the action set, and how you're scored.
 - **[starter_kit/CONTEST.md](starter_kit/CONTEST.md)** — rules and how the eval works.
-- **[starter_kit/skeleton_agent.py](starter_kit/skeleton_agent.py)** — the file you build on (fill in `gather_evidence`).
+- **[starter_kit/skeleton_agent.py](starter_kit/skeleton_agent.py)** — the organizer’s original control agent.
 
 ## Run the contest bot locally
 
@@ -23,7 +27,7 @@ requests. No keys, paid calls or package installs are needed. Python 3.9+ also w
 [demo_bot.py](demo_bot.py) copies just `agent.py`, `starter_kit/__init__.py` and the unmodified
 `starter_kit/client.py` into a temporary directory, then runs the submission with `--api` and
 `--api-key`. [mock_server.py](mock_server.py) listens on loopback and serves the range and the
-Messages API. The model stub chooses tools from the submitted evidence. The agent executes
+Messages API. The agent acts on urgent findings and the model stub processes follow-up evidence. The agent executes
 them through `RangeClient` and reports usage. The server records actions without rewriting the
 fixture. The scores and token counts are scripted and cannot measure contest performance.
 
@@ -54,7 +58,7 @@ export RANGE_API='https://your-range-host'
 uv run --no-project python demo_bot.py --snapshot-api "$RANGE_API" --html demo-report.html
 ```
 
-`--snapshot-api` also accepts the full map URL. It uses the same `gather_evidence` and
+`--snapshot-api` also accepts the full map URL. It uses the same `gather_correlations` and
 `RangeClient` as the submission. It requires a practice range that allows reads without
 credentials. It makes GET requests only, saves every returned event under `runs/`, then
 runs the submitted bot for one round against the local mock. It sends no credentials,
@@ -104,7 +108,10 @@ directory is read-only, the agent prints a temporary directory path instead.
   they arrive. At shutdown it uses `stats()` and paginated reads to fill in missing rows
   across all eight documented sources, including baseline days.
 - `hosts.json` contains the initial inventory. `rounds.jsonl` records changes, host details
-  used by the detector and per-source counts. Replay assumes each source grows in time order.
+  used by the detector, partial scores and per-source counts.
+- `windows.jsonl` stores the original event IDs for each bounded correlation query.
+- `actions.jsonl` records attempted range actions when they occur. A final scorecard
+  appears in `scorecard.json` if the range returns one.
 - `manifest.json` marks completion after the event totals match. Replay rejects incomplete
   recordings. Let the agent finish copying before resetting the range.
 
@@ -125,7 +132,7 @@ maps `security`, `zeek`, `dnssrv` and `weblog` to the documented `eventlog`, `ne
 The public kit does not include a complete live schema. CPU and disk counters are outside this
 demo. The file alert relies on Sysmon evidence and cannot prove encryption.
 
-For each round, `gather_evidence` checks `stats()` and `hosts()`, reads up to 200 latest
+Alongside the fast checks in `gather_evidence`, `gather_correlations` reads up to 200 latest
 incident-day rows per relevant source, and checks `host()` for a matching service before
 giving the model an artifact ID. Busy sources can push earlier events outside this window.
 

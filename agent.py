@@ -1314,6 +1314,9 @@ def _suspect_hosts(client, st):
             hosts[host_id].add("server broken into", 4,
                                f"{_base(parent)} started {_base(image)} as {r.get('user')}")
             hosts[host_id].certain = bad = True
+            payload = DROPPED_PROGRAM.search(str(r.get("command_line", "")))
+            if payload:                 # kill what the web shell started, not only the shell
+                hosts[host_id].payloads.add(re.sub(r"\\+", r"\\", payload.group(1)).lower())
         if _base(image) == "svchost.exe" and _base(parent) != "services.exe" and parent:
             # Windows starts svchost only from services.exe: this one is a shell to hide code in
             hosts[host_id].add("process injection", 4, f"{_base(parent)} started a fake svchost.exe")
