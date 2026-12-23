@@ -169,6 +169,7 @@ not counted in the 29 attacks.
 | `merged_v2`, `cc4b382` | 99.8 three times, all web server | Blocking the web attacker's address was judged off target **every time**, as in O2 |
 | `first_try_with_db`, `b753eec` | 99.8 (Word), 99.9 (web server) | Our cleaning without isolation, and isolating SRV-WEB, also work in another agent |
 | `merged_v2`, `dcf5465` | 99.7, 99.8, 99.9, 99.6 | The same, with the rules for never-seen activity added |
+| `merged_v2`, `fcd4cb3` | 99.7, 99.8, 99.7 | Caught early every time: none of the three attacks reached encryption |
 | `first_try_with_db`, `b68ab93` | 98.8 (last live run) | A good run ends about 6 seconds in, before any language model is asked |
 
 ## Its weak spots
