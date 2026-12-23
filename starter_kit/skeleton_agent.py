@@ -32,7 +32,7 @@ import statistics
 import threading
 import time
 import urllib.request
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
@@ -558,6 +558,9 @@ TWO_PART_SUFFIXES = {"co.uk", "com.au", "co.jp", "co.il", "com.br", "co.in", "co
 INTERNAL = [ipaddress.ip_network(n) for n in
             ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16")]
 OFFICE = {"winword.exe", "excel.exe", "outlook.exe", "powerpnt.exe"}
+BEACON_INTERPRETERS = {"wscript.exe", "cscript.exe", "powershell.exe", "pwsh.exe", "cmd.exe"}
+BEACON_START_WINDOW = 300    # seconds from process creation to the fourth connection
+BEACON_LOGON_WINDOW = 120    # seconds from the fourth connection to the remote logon
 BROWSERS = {"chrome.exe", "msedge.exe", "firefox.exe"}
 # Parents through which remote execution (WMI, services, WinRM, DCOM, PsExec) arrives.
 REMOTE_PARENTS = {"wmiprvse.exe", "services.exe", "wsmprovhost.exe", "winrshost.exe", "mmc.exe",
@@ -893,6 +896,60 @@ class Host:
                                 and sum(w for w, _ in self.signals.values()) >= CONFIRM_SCORE)
 
 
+def _office_beacons(st):
+    """Index periodic outbound connections by source host, using already-fetched Sysmon rows."""
+    rows = st["rows"]
+    beacons = defaultdict(list)
+    if not rows.get(4624) or len(rows.get(3, [])) < 4:
+        return beacons
+
+    def office_script(row):
+        return _base(row.get("parent_image")) in OFFICE and _base(row.get("image")) in BEACON_INTERPRETERS
+
+    candidates = {(_host_id(st, r["host"]), r["process_id"]) for r in rows.get(1, [])
+                  if r.get("process_id") and office_script(r)}
+    if not candidates:
+        return beacons
+
+    # Logs can arrive out of order. Include every start for a candidate PID so that
+    # a replacement process cannot inherit any of the previous process's connections.
+    timeline = []
+    for kind in (1, 3):
+        for row in rows.get(kind, []):
+            key = _host_id(st, row["host"]), row.get("process_id")
+            if key[0] and key in candidates:
+                timeline.append((_seconds(row), kind, key, row))
+    active = {}
+    for when, kind, key, row in sorted(timeline, key=lambda entry: entry[:2]):
+        if not when:
+            continue
+        image = str(row.get("image") or "").casefold()
+        if kind == 1:
+            active.pop(key, None)
+            if office_script(row):
+                active[key] = when, image, defaultdict(lambda: deque(maxlen=4))
+            continue
+        if key not in active:
+            continue
+        start, program, connections = active[key]
+        if when - start > BEACON_START_WINDOW or (image and image != program):
+            continue
+        dst = row.get("destination_ip")
+        if not _is_external(dst) or _host_id(st, dst):
+            continue
+        times = connections[dst]
+        if times and times[-1] == when:
+            continue
+        times.append(when)
+        if len(times) == 4:
+            a, b, c, d = times
+            gaps = (b - a, c - b, d - c)
+            if min(gaps) >= 5 and max(gaps) <= 60 and max(gaps) <= 1.2 * min(gaps):
+                host_id, pid = key
+                beacons[host_id].append((when, pid, dst))
+    return beacons
+
+
 def _suspect_hosts(client, st):
     rows, hosts = st["rows"], defaultdict(Host)
 
@@ -1082,11 +1139,28 @@ def _suspect_hosts(client, st):
             hosts[source].add("spreading", 2,
                               f"admin connections to other workstations: {', '.join(sorted(targets))}")
 
-    # Lateral movement: the account that logged on just as an implant was started remotely
+    beacons = _office_beacons(st)
     for r in rows.get(4624, []):
         host_id, source = _host_id(st, r["host"]), _host_id(st, r.get("ip_address"))
-        if str(r.get("logon_type")) not in ("3", "10") or not source or source == host_id \
-                or "remote execution" not in hosts[host_id].signals:
+        if str(r.get("logon_type")) not in ("3", "10") or not source or not host_id or source == host_id:
+            continue
+        # A logon after beaconing implicates the source. It does not prove that
+        # the account was stolen or that code ran on the destination.
+        if source in beacons and _is_person(r.get("target_user")):
+            login = _seconds(r)
+            for when, pid, dst in reversed(beacons[source]):
+                if login - when > BEACON_LOGON_WINDOW:
+                    break
+                if when <= login:
+                    reason = (f"possible lateral movement from {source} to {host_id}: "
+                              f"PID {pid} beaconed to {dst}, then a remote logon as "
+                              f"{r['target_user']} followed {login - when:g}s later")
+                    hosts[source].add("source of lateral movement", 2, reason)
+                    _note(st, reason)
+                    break
+
+        # Stronger evidence: the same account started a process on the destination.
+        if "remote execution" not in hosts[host_id].signals:
             continue
         if any(_short(u) == _short(r.get("target_user")) for u in hosts[host_id].users) \
                 and any(abs(_seconds(r) - t) <= 60 for t in hosts[host_id].pids.values()):

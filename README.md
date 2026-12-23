@@ -19,6 +19,22 @@ export ANTHROPIC_BASE_URL=<the model URL>  ANTHROPIC_API_KEY=<your team's model 
 python -m starter_kit.skeleton_agent --api $RANGE_API --token $TOKEN
 ```
 
+## Remote logon after beaconing
+
+The defender checks three event types it already reads through `RangeClient`.
+
+1. Sysmon 1 shows an Office application starting a script interpreter.
+2. Within five minutes, Sysmon 3 shows that process contacting the same external IPv4
+   address four times. Each gap must be 5–60 seconds and the longest gap can be at most
+   20% longer than the shortest.
+3. Within two minutes of the fourth connection, Windows event 4624 on another range host
+   records a network or remote interactive logon (type 3 or 10) from the first host's IP.
+
+The agent reports possible lateral movement and adds evidence against the source host.
+Combined with the existing Office callback signal, this can trigger source containment.
+The new rule alone does not mark the destination compromised or request an account reset.
+Run the offline checks with `uv run --no-project python -m unittest -v test_beacon_logon`.
+
 ## Submit your agent
 
 You submit by **uploading one file, `agent.py`**, with the same model URL and key you already use.
