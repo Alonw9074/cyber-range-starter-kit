@@ -352,16 +352,15 @@ def mark_done(tool, args):
 
 # -- reading logs economically ---------------------------------------------------------
 def live_day(by_day):
-    """The day the attack runs on.
+    """The day the attack started: the day after the last full baseline day.
 
-    Right after a reset only the full baseline days exist, so the newest day is NOT the live one
-    yet: it is the day after. Taking the newest blindly makes normal logs look like the attack.
+    Right after a reset only the full baseline days exist, so the newest day is NOT the live one yet.
+    And an attack can run past midnight: then there are two short days, and taking the newest would
+    hide everything the attacker did on the first (practice run 22).
     """
-    newest = max(by_day)
-    earlier = [n for day, n in by_day.items() if day != newest]
-    if earlier and by_day[newest] < statistics.median(earlier) / 2:
-        return newest
-    return (datetime.strptime(newest, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
+    half = statistics.median(by_day.values()) / 2
+    last_full = max(day for day, n in by_day.items() if n >= half)
+    return (datetime.strptime(last_full, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
 
 
 def _state(client):
