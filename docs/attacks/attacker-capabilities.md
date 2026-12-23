@@ -182,6 +182,7 @@ not counted in the 33 attacks.
 | `merged_v2`, `dcf5465` | 99.7, 99.8, 99.9, 99.6 | The same, with the rules for never-seen activity added |
 | `elazarl`, `f275442` | None reported | Adds a rule for an Office script that calls out at regular intervals, then a remote logon. It matched none of 12 recorded attacks and none of 3 normal days |
 | `merged_v2`, `fcd4cb3` | 99.7, 99.8, 99.7 | Caught early every time: none of the three attacks reached encryption |
+| `merged_v2`, `77fd358` | 99.7, 99.8, 99.9 | Caught before any password was stolen, every time |
 | `first_try_with_db`, `b68ab93` | 98.8 (last live run) | A good run ends about 6 seconds in, before any language model is asked |
 
 ## Its weak spots
