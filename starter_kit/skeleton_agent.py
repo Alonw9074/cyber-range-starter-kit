@@ -96,6 +96,10 @@ SYSTEM = (
     "- reset_credentials only for accounts listed in `actions`. Never reset an admin or "
     "service account that is not listed: a premature privileged reset is penalised twice.\n"
     "- disable_account is for accounts the attacker created.\n"
+    "- Never reset an account because it might have been stolen, for example one merely signed in to "
+    "a compromised server: every such reset has been scored as a mistake. Reset only what `actions` "
+    "lists.\n"
+    "- Do not call declare: it contains nothing and only costs time.\n"
     "- isolate COSTS business availability and has already been done where it is needed. Do not "
     "isolate, unisolate or shut down anything yourself.\n"
     "- Be surgical: a wrong action costs you. If an item lists no actions, take none for it.\n"
@@ -322,7 +326,10 @@ def _state(client):
         if not days:
             return None
         hosts = client.hosts()
-        STATE.update(live=live_day(days) + "T00:00:00Z", rows={}, counts={}, noisy_at=0.0, seen={},
+        day = live_day(days)
+        before = datetime.strptime(day, "%Y-%m-%d") - timedelta(seconds=1)
+        # `until` includes its own instant, and the attack's first events are stamped midnight
+        STATE.update(before=before.strftime("%Y-%m-%dT%H:%M:%SZ"), live=day + "T00:00:00Z", rows={}, counts={}, noisy_at=0.0, seen={},
                      tgt=None, said=set(), tasks=set(), hosts={h["id"]: h for h in hosts}, names={})
         for h in hosts:
             for name in (h["id"], h.get("hostname"), h.get("ip")):
@@ -401,7 +408,7 @@ def _known_accounts(client, st):
     """Accounts that logged on to the domain before the attack."""
     if st["tgt"] is None:
         st["tgt"] = {_short(r.get("target_user")) for r in
-                     _fetch(client, "eventlog", event_id=4768, until=st["live"])}
+                     _fetch(client, "eventlog", event_id=4768, until=st["before"])}
     return st["tgt"]
 
 
@@ -411,7 +418,7 @@ def _in_baseline(client, st, kind, text):
     `contains` also matches inside longer values (github.co in github.com), so compare exactly.
     """
     if (kind, text) not in st["seen"]:
-        found = client.logs(kind, contains=text, until=st["live"], limit=50).get("results", [])
+        found = client.logs(kind, contains=text, until=st["before"], limit=50).get("results", [])
         st["seen"][(kind, text)] = any(str(v).lower() == text for r in found for v in r.values())
     return st["seen"][(kind, text)]
 
@@ -513,6 +520,9 @@ def _suspect_hosts(client, st):
             hosts[host_id].add("web shell", 4, f"{_base(parent)} started {_base(image)} as {r.get('user')}")
             hosts[host_id].certain = bad = True
             hosts[host_id].since = min(hosts[host_id].since or when, when)
+            payload = DROPPED_PROGRAM.search(str(r.get("command_line", "")))
+            if payload:
+                hosts[host_id].payloads.add(re.sub(r"\\+", r"\\", payload.group(1)).lower())
         if _base(parent) in OFFICE:
             payload = DROPPED_PROGRAM.search(str(r.get("command_line", "")))
             if payload or _base(image) in NEVER_FROM_OFFICE:
@@ -879,15 +889,19 @@ def _rollout(client, st, offered):
              "actions": [dict(x, urgent=True) for x in actions]}]
 
 
-def _web_attackers(client, st, host_id):
-    name = st["hosts"][host_id].get("hostname")
-    found = set()
-    for r in client.logs("weblogs", host=name, since=st["live"], limit=500).get("results", []):
-        path = str(r.get("path", "")).lower()
-        if str(r.get("method")) == "POST" and _is_external(r.get("remote_ip")) \
-                and not _in_baseline(client, st, "weblogs", path):
-            found.add(r["remote_ip"])
-    return sorted(found)
+def _web_attackers(client, st, host_id, since):
+    """Outside addresses, new to the site, that posted to it around the time the web shell ran."""
+    if ("web", host_id) not in st:
+        name = st["hosts"][host_id].get("hostname")
+        found = {r["remote_ip"]
+                 for r in client.logs("weblogs", host=name, since=st["live"], limit=500).get("results", [])
+                 if str(r.get("method")) == "POST" and _is_external(r.get("remote_ip"))
+                 and abs(_seconds(r) - since) <= 120
+                 and not _in_baseline(client, st, "weblogs", r["remote_ip"])}
+        if not found:
+            return []               # not logged yet: look again next round
+        st[("web", host_id)] = sorted(found)
+    return st[("web", host_id)]
 
 
 def _urgent(client, st, suspects, offered):
@@ -920,16 +934,10 @@ def _urgent(client, st, suspects, offered):
                         for art, when in st[("arts", host_id)]]
         # The web shell's operator: an outside address posting to a page nobody used before today
         if "web shell" in host.signals:
-            actions += [("block_ioc", {"ioc": ip}, ONCE) for ip in _web_attackers(client, st, host_id)]
-        # A server cannot be cut off, so once the attacker reads its memory every password held
-        # there is in their hands: reset them before they are used to move on
-        exposed = {}
-        if info.get("role") != "workstation" and host.since and host.dumped >= host.since:
-            held = client.host(host_id).get("logged_on_users", []) + sorted(host.users)
-            exposed = {_short(u): u for u in held if _is_person(u) and _short(u) != "krbtgt"}
-        exposed.update({_short(u): u for u in host.stolen})
-        actions += [("reset_credentials", {"user": "CORP\\" + str(u).split("\\")[-1]}, ONCE)
-                    for _, u in sorted(exposed.items())]
+            actions += [("block_ioc", {"ioc": ip}, ONCE) for ip in _web_attackers(client, st, host_id, host.since)]
+        # Accounts the attacker has been SEEN using to get in here. Never the other accounts held on
+        # the host: in five live runs every such speculative reset was scored off target
+        actions += [("reset_credentials", {"user": u}, ONCE) for u in sorted(host.stolen)]
         actions = _pending(actions, offered)
         if actions:
             items.append({"type": "compromised_host", "host": host_id, "role": info.get("role"),
@@ -976,6 +984,15 @@ def act_now(client, evidence, say):
 
 def gather_evidence(client):
     """Read the live day's logs and return evidence items, each with ready-to-run actions.
+
+    Learned from graded runs, so think twice before undoing any of these:
+      - Reset only accounts seen being used. Resets of accounts that were merely exposed on a
+        compromised server were all scored off target.
+      - A web server starting a shell is enough to act on at once, and to block whoever posted to
+        it. Passwords were stolen only a step or two after that first event.
+      - `until` includes the cut-off itself, and attack events can be stamped exactly midnight.
+      - Isolating every workstation during a rollout costs precision, but in the one extreme run
+        that reached encryption the workstations stayed clean. Do not isolate before it starts.
 
     1. autostart persistence      user-written Run keys / tasks, confirmed by a second signal
     2. domain attacks             Kerberoasting, golden/silver ticket, NTLM relay, MiTM, GPO abuse
