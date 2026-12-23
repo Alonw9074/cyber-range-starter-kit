@@ -387,3 +387,6 @@
    sweep 0
    logged-on accounts on SRV-WEB after the run: svc_appadmin, Administrator, svc_printadmin
    scorecard: 0 passwords exposed, penalty 0; our actions: step 0 kill_process SRV-WEB; step 0 isolate SRV-WEB
+
+## O2 (scorecard only, read 2026-12-23 17:01; no log records)
+   scorecard: 97.5 evicted; step 0 isolate SRV-WEB effective; step 0 kill_process SRV-WEB effective; step 0 block_ioc 141.164.66.152 off_target; precision 18.2 of 20

@@ -84,7 +84,6 @@ SYSTEM = (
     "accounts used to get in reset); you decide the follow-up listed.\n"
     "- domain_squatting: a looked-up domain imitates a domain this network really uses.\n"
     "- random_domain: a compromised host looked up a machine-generated name.\n"
-    "- external_recon: an outside address is scanning the network, per the firewall log.\n"
     "- domain_attack: Kerberoasting, golden/silver ticket, NTLM relay, MiTM, or a malicious "
     "directory change, seen in domain controller logs.\n"
     "\n"
@@ -151,6 +150,8 @@ def refusal(client, name, args):
         return "shutting everything down is never allowed"
     if name == "reset_credentials" and _key(name, args) not in TRIGGERS:
         return "only accounts the detection code listed may be reset"
+    if name == "block_ioc" and _key(name, args) not in TRIGGERS:
+        return "only addresses the detection code listed may be blocked"
     if name == "isolate":
         target = str(args.get("host", "")).lower()
         host = next((h for h in client.hosts()
@@ -1165,10 +1166,10 @@ def _follow_up(client, st, suspects, offered):
     squats, blocks = _destinations(client, st, suspects)
     evidence = []
 
+    # Reported only. Both outside addresses blocked so far (one in our first run, one
+    # in a web server attack that merged_v2 most likely defended) were judged off target, and the second cost 1.8 points.
     for ip, why in sorted(_external_recon(st).items()):
-        actions = _pending([("block_ioc", {"ioc": ip}, ONCE)], offered)
-        if actions:
-            evidence.append({"type": "external_recon", "reasons": [f"{ip}: {why}"], "actions": actions})
+        _note(st, f"outside reconnaissance: {ip}: {why}")
 
     for domain, (why, askers) in sorted(squats.items()):
         actions = _pending([("sinkhole", {"domain": domain}, ONCE)], offered)

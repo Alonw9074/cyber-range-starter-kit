@@ -123,6 +123,10 @@ Every run but L4 ended before any password was stolen:
 its next step (`L4 481993`, `L4 481994`, 03:19:50). It then read `lsass` (`L4 482007`, 04:08:44) and got 2 passwords.
 Our agent had stalled twice for about 5 seconds on lost network name lookups, which has since been fixed.
 
+**Blocking the attacker's address does not help.** In O2, a web server attack defended by another agent, isolating
+SRV-WEB and killing the process were judged effective, but blocking `141.164.66.152` was judged off target. It cost 1.8
+points of precision (score 97.5). We have only the scorecard of that run, so it is not counted in the 19 attacks.
+
 Speed is what counts. In O1 another agent took the same steps one attacker step later: 3 passwords were already gone,
 and it scored 88.
 
