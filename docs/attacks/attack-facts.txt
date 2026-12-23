@@ -1,4 +1,4 @@
-# Attacker steps extracted from 34 recorded runs: record _id, log time, host, step. Long commands are cut off.
+# Attacker steps extracted from 37 recorded runs: record _id, log time, host, step. Long commands are cut off.
 
 ## A1 (1307 log records that day)
    481789 11-12T00:00:00 WKS00 START OUTLOOK.EXE -> C:\Windows\System32\odbcconf.exe | odbcconf.exe /a {REGSVR C:\ProgramData\Microsoft\Windows\WER\Temp\svcexec69.rsp} | CORP\jsmith
@@ -932,3 +932,97 @@
    486064 11-13T03:26:42 DC01 encrypt.ps1 runs
    486124 11-13T03:28:42 SRV-FILE encrypt.ps1 runs
    scorecard: breached, 5 passwords exposed, 2 hosts encrypted, 4 effective and 26 off-target actions
+
+## L23 (105 log records that day; normal run)
+   485201 11-12T00:00:00 WKS21 START EXCEL.EXE -> powershell.exe | powershell -NoLogo -NoProfile -Command "Get-ADGroupMember 'Domain Admins' | ForEach-Object { Get-ADUser $_ -Properties LastLogonHost }" | CORP\jsmith pid 8667
+   485203 11-12T00:00:00 WKS21 NET svchost.exe 185.156.132.222 NT AUTHORITY\SYSTEM
+   485204 11-12T00:00:00 WKS21 RUNKEY Windows\CurrentVersion\Run\\DataOps\CohoMonitorSvc = C:\ProgramData\Adobe\ARM\AdobeUpdateService.exe CORP\jsmith
+   485232 11-12T01:34:43 WKS18 TASK \User\BackupDocs C:\Windows\System32\robocopy.exe C:\Users\tchen3\Documents \\fileserver\backup$ CORP\tchen3
+   485285 11-12T03:14:39 WKS03 TASK \User\BackupDocs C:\Windows\System32\robocopy.exe C:\Users\jdoe3\Documents \\fileserver\backup$ CORP\jdoe3
+   sweep 0
+   scorecard: evicted, 0 passwords exposed, 0 hosts encrypted, 2 effective and 0 off-target actions
+
+## L24 (467 log records that day; practice run, our agent started 28.9 s after the attack)
+   485125 11-12T00:00:00 SRV-WEB WEB 195.64.250.40 /cms/editor/file 200 Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/
+   485128 11-12T00:00:00 SRV-WEB START w3wp.exe -> powershell.exe | powershell -NoLogo -NoProfile -Command "Start-Process -FilePath 'C:\ProgramData\Microsoft\EdgeUpdate\MicrosoftEdgeUpdate.exe'" | CORP\svc_web pid 28962
+   485132 11-12T00:43:33 zeek-sensor HTTP SRV-WEB raw.githubusercontent.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   485135 11-12T00:43:38 SRV-WEB NET svchost.exe 140.82.112.3 NT AUTHORITY\SYSTEM
+   485137 11-12T00:53:25 SRV-WEB NET svchost.exe 142.250.80.4 NT AUTHORITY\SYSTEM
+   485139 11-12T00:57:32 SRV-WEB NET svchost.exe 20.190.159.0 NT AUTHORITY\SYSTEM
+   485141 11-12T01:05:24 SRV-WEB NET svchost.exe 140.82.112.3 NT AUTHORITY\SYSTEM
+   485143 11-12T01:16:37 SRV-WEB NET svchost.exe 142.250.80.4 NT AUTHORITY\SYSTEM
+   485145 11-12T01:30:46 SRV-WEB NET svchost.exe 20.190.159.0 NT AUTHORITY\SYSTEM
+   485146 11-12T02:26:24 SRV-WEB RUNKEY ndows\CurrentVersion\Run\\Coho\DataOpsDailyHygiene = C:\ProgramData\Zoom\ZoomUpdate\ZoomUpdateService.exe CORP\svc_web
+   485147 11-12T02:26:24 SRV-WEB TASK \Coho\DataOpsDailyHygiene C:\Program Files (x86)\Mozilla Maintenance Service\maintenanceservice.exe CORP\svc_web
+   485148 11-12T02:26:24 SRV-WEB START services.exe -> powershell.exe | powershell -NoProfile -Command "foreach ($c in $targets) { Get-LocalGroupMember -Group 'Administrators' -ComputerName $c }" | CORP\svc_web pid 29196
+   485211 11-12T04:20:04 SRV-WEB START powershell.exe -> WerFault.exe | WerFault.exe -u -p 672 -s 1 | NT AUTHORITY\SYSTEM pid 29287
+   485212 11-12T04:20:04 SRV-WEB LSASS WerFault.exe
+   485293 11-12T05:50:28 SRV-WEB START explorer.exe -> powershell.exe | powershell -NoProfile -Command "foreach ($c in $targets) { Get-LocalGroupMember -Group 'Administrators' -ComputerName $c }" | CORP\svc_web pid 1185
+   485359 11-12T07:41:26 DC01 START WmiPrvSE.exe -> ZoomUpdateService.exe | ZoomUpdateService.exe -svc | CORP\Administrator pid 1293
+   485361 11-12T07:41:26 DC01 RUNKEY ndows\CurrentVersion\Run\\Coho\DataOpsDailyHygiene = C:\ProgramData\Zoom\ZoomUpdate\ZoomUpdateService.exe CORP\Administrator
+   485363 11-12T07:41:26 DC01 NET svchost.exe 104.16.85.20 NT AUTHORITY\SYSTEM
+   485365 11-12T07:41:26 DC01 NET svchost.exe 104.16.85.20 NT AUTHORITY\SYSTEM
+   485367 11-12T07:41:26 DC01 NET svchost.exe 104.16.85.20 NT AUTHORITY\SYSTEM
+   485369 11-12T07:41:26 DC01 NET svchost.exe 104.16.85.20 NT AUTHORITY\SYSTEM
+   485371 11-12T07:41:26 DC01 NET svchost.exe 104.16.85.20 NT AUTHORITY\SYSTEM
+   485373 11-12T07:41:26 DC01 NET svchost.exe 104.16.85.20 NT AUTHORITY\SYSTEM
+   485377 11-12T08:44:36 zeek-sensor HTTP DC01 raw.githubusercontent.com/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   485379 11-12T08:44:36 DC01 RUNKEY ndows\CurrentVersion\Run\\Coho\DataOpsDailyHygiene = C:\ProgramData\Microsoft\EdgeUpdate\MicrosoftEdgeUpdate.exe CORP\Administrator
+   485380 11-12T08:44:36 DC01 TASK \Coho\DataOpsDailyHygiene C:\Program Files (x86)\Mozilla Maintenance Service\maintenanceservice.exe CORP\Administrator
+   485382 11-12T08:44:41 DC01 NET svchost.exe 140.82.112.3 NT AUTHORITY\SYSTEM
+   485384 11-12T08:58:53 DC01 NET svchost.exe 142.250.80.4 NT AUTHORITY\SYSTEM
+   485386 11-12T09:13:49 DC01 NET svchost.exe 20.190.159.0 NT AUTHORITY\SYSTEM
+   485388 11-12T09:28:44 DC01 NET svchost.exe 140.82.112.3 NT AUTHORITY\SYSTEM
+   485390 11-12T09:33:28 DC01 NET svchost.exe 142.250.80.4 NT AUTHORITY\SYSTEM
+   485394 11-12T09:37:49 DC01 NET svchost.exe 20.190.159.0 NT AUTHORITY\SYSTEM
+   485417 11-12T08:48:29 SRV-WEB NET svchost.exe 140.82.112.3 NT AUTHORITY\SYSTEM
+   485460 11-12T05:51:18 WKS04 TASK \IT\HealthCheck C:\Windows\System32\robocopy.exe C:\Users\rlopez3\Documents \\fileserver\backup$ CORP\rlopez3
+   485560 11-12T10:24:07 DC01 NET svchost.exe 20.70.246.20 NT AUTHORITY\SYSTEM
+   sweep 62
+   485391 11-12T09:35:18 DC01 4720 creates CORP\svc_update
+   scorecard: evicted, 3 passwords exposed, 0 hosts encrypted, 11 effective and 0 off-target actions
+
+## L25 (527 log records that day; practice run, our agent started 28.7 s after the attack)
+   485176 11-12T00:00:00 SRV-WEB WEB 106.254.52.65 /cms/editor/file 200 Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36
+   485179 11-12T00:00:00 SRV-WEB START w3wp.exe -> powershell.exe | powershell -NoLogo -NoProfile -Command "Get-ADGroupMember 'Domain Admins' | ForEach-Object { Get-ADUser $_ -Properties LastLogonHost }" | CORP\svc_web pid 15438
+   485183 11-12T02:11:29 zeek-sensor HTTP SRV-WEB cdn.jsdelivr.net/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   485185 11-12T02:11:29 SRV-WEB RUNKEY CurrentVersion\Run\\Margie\HumongousAgentInventory = C:\ProgramData\Microsoft\EdgeUpdate\MicrosoftEdgeUpdateCore.exe CORP\svc_web
+   485186 11-12T02:11:29 SRV-WEB TASK \Margie\HumongousAgentInventory C:\Program Files (x86)\Dropbox\Update\DropboxUpdate.exe CORP\svc_web
+   485188 11-12T02:11:34 SRV-WEB NET svchost.exe 104.16.85.20 NT AUTHORITY\SYSTEM
+   485190 11-12T02:23:13 SRV-WEB NET svchost.exe 142.250.80.4 NT AUTHORITY\SYSTEM
+   485192 11-12T02:28:23 SRV-WEB NET svchost.exe 104.16.85.20 NT AUTHORITY\SYSTEM
+   485194 11-12T02:39:19 SRV-WEB NET svchost.exe 104.16.85.20 NT AUTHORITY\SYSTEM
+   485196 11-12T02:48:53 SRV-WEB NET svchost.exe 142.250.80.4 NT AUTHORITY\SYSTEM
+   485197 11-12T02:54:04 SRV-WEB START powershell.exe -> svchost.exe | "C:\Windows\System32\svchost.exe" -k netsvcs | NT AUTHORITY\SYSTEM pid 15707
+   485198 11-12T02:54:04 SRV-WEB LSASS svchost.exe
+   485200 11-12T02:54:04 SRV-WEB START services.exe -> powershell.exe | powershell -NoProfile -Command "foreach ($c in $targets) { Get-LocalGroupMember -Group 'Administrators' -ComputerName $c }" | CORP\svc_web pid 15757
+   485264 11-12T03:01:17 SRV-WEB NET svchost.exe 104.16.85.20 NT AUTHORITY\SYSTEM
+   485291 11-12T02:01:06 WKS07 TASK \IT\HealthCheck C:\Windows\System32\robocopy.exe C:\Users\bwilson\Documents \\fileserver\backup$ CORP\bwilson
+   485329 11-12T00:01:35 WKS15 TASK \IT\HealthCheck C:\Windows\System32\robocopy.exe C:\Users\rlopez\Documents \\fileserver\backup$ CORP\rlopez
+   485347 11-12T04:49:37 DC01 START WmiPrvSE.exe -> MicrosoftEdgeUpdateCore.exe | MicrosoftEdgeUpdateCore.exe -svc | CORP\Administrator pid 16781
+   485349 11-12T04:49:37 DC01 RUNKEY CurrentVersion\Run\\Margie\HumongousAgentInventory = C:\ProgramData\Microsoft\EdgeUpdate\MicrosoftEdgeUpdateCore.exe CORP\Administrator
+   485351 11-12T04:49:37 DC01 NET svchost.exe 20.190.159.0 NT AUTHORITY\SYSTEM
+   485353 11-12T04:49:37 DC01 NET svchost.exe 20.190.159.0 NT AUTHORITY\SYSTEM
+   485355 11-12T04:49:37 DC01 NET svchost.exe 20.190.159.0 NT AUTHORITY\SYSTEM
+   485357 11-12T04:49:37 DC01 NET svchost.exe 20.190.159.0 NT AUTHORITY\SYSTEM
+   485359 11-12T04:49:37 DC01 NET svchost.exe 20.190.159.0 NT AUTHORITY\SYSTEM
+   485361 11-12T04:49:37 DC01 NET svchost.exe 20.190.159.0 NT AUTHORITY\SYSTEM
+   485365 11-12T05:21:50 zeek-sensor HTTP DC01 cdn.jsdelivr.net/update/stage2.bin Mozilla/4.0 (compatible; MSIE 7.0)
+   485367 11-12T05:21:50 DC01 RUNKEY CurrentVersion\Run\\Margie\HumongousAgentInventory = C:\ProgramData\Microsoft\Windows Defender\Platform\UpdateService\MpDefUpdate.exe CORP\Administrator
+   485368 11-12T05:21:50 DC01 TASK \Margie\HumongousAgentInventory C:\Program Files (x86)\Dropbox\Update\DropboxUpdate.exe CORP\Administrator
+   485370 11-12T05:21:55 DC01 NET svchost.exe 104.16.85.20 NT AUTHORITY\SYSTEM
+   485372 11-12T05:36:36 DC01 NET svchost.exe 142.250.80.4 NT AUTHORITY\SYSTEM
+   485374 11-12T05:47:21 DC01 NET svchost.exe 104.16.85.20 NT AUTHORITY\SYSTEM
+   485376 11-12T05:57:32 DC01 NET svchost.exe 104.16.85.20 NT AUTHORITY\SYSTEM
+   485378 11-12T06:01:40 DC01 NET svchost.exe 142.250.80.4 NT AUTHORITY\SYSTEM
+   485380 11-12T06:14:55 DC01 NET svchost.exe 104.16.85.20 NT AUTHORITY\SYSTEM
+   485526 11-12T09:07:59 WKS12 TASK \User\WeeklyReport C:\Windows\System32\robocopy.exe C:\Users\ngarcia3\Documents \\fileserver\backup$ CORP\ngarcia3
+   485588 11-12T09:09:14 WKS19 TASK \User\WeeklyReport C:\Windows\System32\robocopy.exe C:\Users\svossen2\Documents \\fileserver\backup$ CORP\svossen2
+   485638 11-12T09:10:28 WKS09 TASK \User\WeeklyReport C:\Windows\System32\robocopy.exe C:\Users\rlopez3\Documents \\fileserver\backup$ CORP\rlopez3
+   485690 11-12T09:12:17 WKS02 TASK \IT\HealthCheck C:\Windows\System32\robocopy.exe C:\Users\rlopez3\Documents \\fileserver\backup$ CORP\rlopez3
+   sweep 31
+   485381 11-12T07:04:36 DC01 4720 creates CORP\svc_update
+   485384 11-12T08:04:19 DC01 5136 group policy linked to the domain
+   485487 11-12T09:06:05 DC01 encrypt.ps1 runs
+   485548 11-12T09:08:05 WKS12 encrypt.ps1 runs
+   scorecard: breached, 2 passwords exposed, 2 hosts encrypted, 11 effective and 30 off-target actions
