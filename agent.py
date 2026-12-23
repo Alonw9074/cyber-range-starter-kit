@@ -154,7 +154,8 @@ def refusal(client, name, args):
         return "only addresses the detection code listed may be blocked"
     if name == "isolate":
         target = str(args.get("host", "")).lower()
-        host = next((h for h in client.hosts()
+        # roles never change, so the list read at the start will do: no request before isolating
+        host = next((h for h in list(STATE.get("hosts", {}).values()) or client.hosts()
                      if target in (str(h["id"]).lower(), str(h.get("hostname")).lower())), {})
         # a server only when the detection code itself decided to, see _cut_off()
         if host.get("role") != "workstation" and not (
@@ -357,10 +358,12 @@ def live_day(by_day):
 
 def _state(client):
     if not STATE:
-        days = client.stats().get("by_day") or {}
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            listed = pool.submit(client.hosts)
+            days = client.stats().get("by_day") or {}
+            hosts = listed.result()
         if not days:
             return None
-        hosts = client.hosts()
         live = live_day(days)
         # `until` includes its own second and the attack can start at exactly midnight, so the normal
         # days end one second earlier; otherwise the attacker's first records count as normal
@@ -981,13 +984,12 @@ def _ransomware_warnings(st):
             _note(st, f"RANSOMWARE RISK: group policy linked to the domain by {r.get('subject_user')}")
 
 
-def _artifacts(client, host_id, entries):
+def _artifacts(details, entries):
     """Artifact ids on this host that match an entry the attacker wrote, by name AND type.
 
     The attacker reuses the name of a harmless entry: a Run key it wrote can share its name with
     a legitimate scheduled task, which must stay.
     """
-    details = client.host(host_id)
     return [(item["artifact_id"], entries[(kind, _norm(item.get("name")))])
             for kind in ("autoruns", "scheduled_tasks")
             for item in details.get(kind, [])
@@ -1087,9 +1089,31 @@ def _cut_off(st, host_id, host, suspects):
     return True
 
 
+def _inspect(client, st, suspects):
+    """Details of every confirmed host that changed since we last looked, all fetched at once.
+
+    One after another they delayed the first action by 0.3 s per lookup, two for each machine.
+    """
+    def fetch(host_id):
+        try:
+            return host_id, client.host(host_id)
+        except RangeError as e:         # act on what the logs say now, look again next round
+            print(f"  [detect] no details for {host_id}: {e}", flush=True)
+            return host_id, None
+
+    wanted = [host_id for host_id, h in suspects.items() if h.confirmed and (
+        (h.entries and st.get(("cleaned", host_id)) != h.entries)
+        or (h.payloads and st.get(("looked", host_id)) != (h.payloads, h.entries)))]
+    if not wanted:
+        return {}
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return {host_id: d for host_id, d in pool.map(fetch, wanted) if d is not None}
+
+
 def _urgent(client, st, suspects, offered):
     """Evict every confirmed host. Certain and time-critical, so act_now() runs these directly."""
     items = []
+    details = _inspect(client, st, suspects)
     for host_id, host in sorted(suspects.items()):
         info = st["hosts"].get(host_id, {})
         if not host.confirmed:
@@ -1097,8 +1121,8 @@ def _urgent(client, st, suspects, offered):
                 _note(st, f"suspicious, not confirmed: {host_id}: "
                           + "; ".join(reason for _, reason in host.signals.values()))
             continue
-        if host.entries and st.get(("cleaned", host_id)) != host.entries:
-            st[("arts", host_id)] = _artifacts(client, host_id, host.entries)
+        if host.entries and host_id in details:
+            st[("arts", host_id)] = _artifacts(details[host_id], host.entries)
             st[("cleaned", host_id)] = dict(host.entries)
         actions = []
         if _cut_off(st, host_id, host, suspects):
@@ -1106,16 +1130,16 @@ def _urgent(client, st, suspects, offered):
         actions += [("kill_process", {"host": host_id, "pid": int(pid)}, when)
                     for pid, when in sorted(host.pids.items()) if pid]
         if host.payloads:
-            looked = (set(host.payloads), dict(host.entries))       # look again if an entry is rewritten
-            if st.get(("looked", host_id)) != looked:
-                st[("procs", host_id)] = [p["pid"] for p in client.host(host_id).get("processes", [])
+            if host_id in details:
+                st[("procs", host_id)] = [p["pid"] for p in details[host_id].get("processes", [])
                                           if "pid" in p and str(p.get("path", "")).lower() in host.payloads]
-                st[("looked", host_id)] = looked
+                # look again if an entry is rewritten
+                st[("looked", host_id)] = (set(host.payloads), dict(host.entries))
             actions += [("kill_process", {"host": host_id, "pid": int(pid)}, ONCE)
-                        for pid in st[("procs", host_id)] if pid not in host.pids]
+                        for pid in st.get(("procs", host_id), []) if pid not in host.pids]
         if host.entries:
             actions += [("remove_persistence", {"host": host_id, "artifact_id": art}, when)
-                        for art, when in st[("arts", host_id)]]
+                        for art, when in st.get(("arts", host_id), [])]
         # Accounts the attacker has already used to get in here. Never on suspicion alone:
         # a premature privileged reset is penalised twice.
         # Server service accounts are left alone: the attacker used each one once and moved on, and
