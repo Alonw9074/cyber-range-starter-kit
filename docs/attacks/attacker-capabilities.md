@@ -150,7 +150,9 @@ Every run but L4 ended before any password was stolen:
 - **Isolating the remaining machines at once limits the damage.** Servers first saved all but SRV-FILE in L15
   (`L15 485741`) and everything but DC01 in L16.
 - **Cleaning DC01 does not always stop it.** L24 and L25 began alike: SRV-WEB and DC01 held, own administrator made, and our
-  agent cleaned both in its first round. L24 ended there; in L25 the attacker still linked its policy (`L25 485384`).
+  agent cleaned both in its first round. L24 ended there. In L25 the policy was linked one hour of range time after the account was made (`L25 485381`,
+  `L25 485384`), roughly while our first round was still running. That round took 5.4 s, against 4.2 s in L24. Our agent
+  only saw the link two rounds later, so the logs do not show whether it came just before or just after the cleaning.
 - **An attack can run past midnight.** L22 made its administrator account at 00:29 on the second day (`L22 485963`). Our agent
   took that day for the first and could not see the earlier break-in. Fixed: the attack day is now the day after the last full one.
 - **Isolating DC01 first did not save L21.** The agent did so in its first round, but SRV-FILE was encrypted too (`L21 485470`).
